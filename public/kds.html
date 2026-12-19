@@ -10,39 +10,141 @@
   <header class="topbar">
     <div class="brand">☕ Barista KDS</div>
     <div class="controls">
-      <select id="stationSelect">
+      <select id="stationSelect" aria-label="Filter Station">
         <option value="">All Stations</option>
         <option value="ESPRESSO">Espresso Bar</option>
         <option value="COLD_BAR">Cold Bar</option>
         <option value="BAKERY">Bakery</option>
       </select>
+      <label class="inline-check">
+        <input type="checkbox" id="includeServedCheckbox" />
+        <span>Show Served</span>
+      </label>
       <button type="button" id="refreshKdsBtn" class="btn subtle">Refresh</button>
       <button type="button" id="printKdsBtn" class="btn primary">Print Tickets</button>
     </div>
+    <div id="kdsAuthPill" class="session-pill">Checking session...</div>
   </header>
+
   <main class="kds-main">
-    <div id="ticketGrid" class="product-grid"></div>
+    <div id="kdsSummary" class="kds-summary"></div>
+    <div id="kdsStatus" class="status-msg" role="status"></div>
+    <div id="ticketGrid" class="kds-grid"></div>
   </main>
+
   <script>
     const token = localStorage.getItem('pos_token') || '';
+    const user = JSON.parse(localStorage.getItem('pos_user') || 'null');
+    const NEXT_STATUS = { QUEUED: 'PREPARING', PREPARING: 'READY', READY: 'SERVED' };
+
+    const el = {
+      stationSelect: document.getElementById('stationSelect'),
+      includeServedCheckbox: document.getElementById('includeServedCheckbox'),
+      refreshKdsBtn: document.getElementById('refreshKdsBtn'),
+      printKdsBtn: document.getElementById('printKdsBtn'),
+      kdsAuthPill: document.getElementById('kdsAuthPill'),
+      kdsSummary: document.getElementById('kdsSummary'),
+      kdsStatus: document.getElementById('kdsStatus'),
+      ticketGrid: document.getElementById('ticketGrid')
+    };
+
+    function formatAge(createdAt) {
+      if (!createdAt) return '';
+      const parsed = Date.parse(String(createdAt).replace(' ', 'T') + '+07:00');
+      if (Number.isNaN(parsed)) return createdAt;
+      const mins = Math.max(0, Math.floor((Date.now() - parsed) / 60000));
+      return mins === 0 ? 'Just now' : `${mins}m ago`;
+    }
+
+    function renderSummary(tickets) {
+      const counts = tickets.reduce((acc, t) => {
+        acc[t.station] = (acc[t.station] || 0) + 1;
+        return acc;
+      }, {});
+      el.kdsSummary.innerHTML = [
+        `<span class="chip active">Active Tickets: ${tickets.length}</span>`,
+        `<span class="chip">Espresso: ${counts.ESPRESSO || 0}</span>`,
+        `<span class="chip">Cold Bar: ${counts.COLD_BAR || 0}</span>`,
+        `<span class="chip">Bakery: ${counts.BAKERY || 0}</span>`
+      ].join('');
+    }
+
+    async function setTicketStatus(id, status) {
+      const res = await fetch(`/api/kds/tickets/${id}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ status })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        el.kdsStatus.textContent = data.error || 'Could not update ticket.';
+        el.kdsStatus.className = 'status-msg error';
+        return;
+      }
+      el.kdsStatus.textContent = `Ticket ${data.ticket.ticket_number} marked ${data.ticket.status}.`;
+      el.kdsStatus.className = 'status-msg ok';
+      await loadTickets();
+    }
+
     async function loadTickets() {
-      if (!token) return;
-      const station = document.getElementById('stationSelect').value;
+      if (!token) {
+        el.kdsAuthPill.textContent = 'Not signed in';
+        el.ticketGrid.innerHTML = '<div class="empty">Sign in on the main POS register first to load KDS tickets.</div>';
+        return;
+      }
+      el.kdsAuthPill.textContent = user ? `${user.full_name} (${user.role})` : 'Signed In';
+      const station = el.stationSelect.value;
       const url = station ? `/api/kds/tickets?station=${encodeURIComponent(station)}` : '/api/kds/tickets';
       const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
       const data = await res.json();
-      const tickets = data.tickets || [];
-      document.getElementById('ticketGrid').innerHTML = tickets.map(t => `
-        <article class="card">
-          <div class="card-top"><strong>${t.ticket_number}</strong><span class="station-tag">${t.station}</span></div>
-          <div class="muted small">${t.order_type}${t.table_label ? ` · ${t.table_label}` : ''} · ${t.status}</div>
-          <ul class="mod-groups">${(t.items || []).map(i => `<li><strong>${i.quantity} × ${i.name}</strong></li>`).join('')}</ul>
-        </article>
-      `).join('');
+      if (!res.ok) {
+        el.kdsStatus.textContent = data.error || 'Failed to load tickets.';
+        el.kdsStatus.className = 'status-msg error';
+        return;
+      }
+
+      const showServed = el.includeServedCheckbox.checked;
+      const tickets = (data.tickets || []).filter(t => showServed || t.status !== 'SERVED');
+      renderSummary(tickets);
+
+      el.ticketGrid.innerHTML = tickets.length ? tickets.map(t => {
+        const nextStatus = NEXT_STATUS[t.status];
+        const statusClass = String(t.status || 'QUEUED').toLowerCase();
+        return `
+          <article class="kds-card status-${statusClass}">
+            <div class="card-top">
+              <strong>${t.ticket_number}</strong>
+              <span class="status-badge ${statusClass}">${t.status}</span>
+            </div>
+            <div class="row small muted">
+              <span>${t.receipt_number} · ${t.order_type}${t.table_label ? ` · ${t.table_label}` : ''}</span>
+              <span>${formatAge(t.created_at)}</span>
+            </div>
+            <ul class="kds-items">
+              ${(t.items || []).map(i => `
+                <li>
+                  <div><strong>${i.quantity} × ${i.name}</strong></div>
+                  ${i.modifiers?.length ? `<div class="mods">${i.modifiers.join(' · ')}</div>` : ''}
+                </li>
+              `).join('')}
+            </ul>
+            <div class="kds-actions">
+              ${nextStatus ? `<button type="button" class="btn primary" data-id="${t.id}" data-next="${nextStatus}">Mark ${nextStatus}</button>` : ''}
+              ${t.status !== 'SERVED' ? `<button type="button" class="btn subtle" data-id="${t.id}" data-next="SERVED">Serve</button>` : ''}
+            </div>
+          </article>
+        `;
+      }).join('') : '<div class="empty">No tickets in this station queue.</div>';
+
+      el.ticketGrid.querySelectorAll('[data-next]').forEach(btn => {
+        btn.addEventListener('click', () => setTicketStatus(Number(btn.dataset.id), btn.dataset.next));
+      });
     }
-    document.getElementById('stationSelect').addEventListener('change', loadTickets);
-    document.getElementById('refreshKdsBtn').addEventListener('click', loadTickets);
-    document.getElementById('printKdsBtn').addEventListener('click', () => window.print());
+
+    el.stationSelect.addEventListener('change', loadTickets);
+    el.includeServedCheckbox.addEventListener('change', loadTickets);
+    el.refreshKdsBtn.addEventListener('click', loadTickets);
+    el.printKdsBtn.addEventListener('click', () => window.print());
     loadTickets();
     setInterval(loadTickets, 3000);
   </script>

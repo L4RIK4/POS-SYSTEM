@@ -9,38 +9,88 @@
 <body>
   <header class="topbar">
     <div class="brand">☕ Customer Display</div>
-    <div id="orderMeta" class="session-pill">Ready</div>
+    <div id="orderMeta" class="shift-pill open">Ready</div>
+    <div id="tabMeta" class="session-pill hidden"></div>
   </header>
-  <main class="pos-layout" style="grid-template-columns: 1fr;">
-    <section class="catalog-panel">
+
+  <main class="customer-main">
+    <section class="customer-card">
+      <div class="panel-header">
+        <div>
+          <h2 style="margin:0;">Your Order</h2>
+          <div id="itemCountLabel" class="muted small">0 items</div>
+        </div>
+        <div id="currencyBadge" class="station-tag">USD</div>
+      </div>
+
+      <div id="lastReceiptBanner" class="customer-banner hidden"></div>
       <div id="itemsList" class="mod-groups"></div>
+
       <div class="totals">
         <div class="row"><span>Subtotal</span><strong id="sub">$0.00</strong></div>
         <div class="row"><span>Discount</span><strong id="disc">-$0.00</strong></div>
         <div class="row"><span>Tip</span><strong id="tip">$0.00</strong></div>
-        <div class="row"><span>Total</span><strong id="tot">$0.00</strong></div>
+        <div class="row total-final"><span>Total</span><strong id="tot">$0.00</strong></div>
       </div>
-      <div id="lastReceipt" class="status-msg ok"></div>
     </section>
   </main>
+
   <script>
     const channel = 'BroadcastChannel' in window ? new BroadcastChannel('pos_customer_display') : null;
-    function fmt(cents) { return `$${(Number(cents || 0) / 100).toFixed(2)}`; }
+
+    function formatAmount(usdCents, currency) {
+      const cur = currency || { code: 'USD', symbol: '$', decimals: 2, rate_per_usd_unit: 100, cash_rounding_step: 1 };
+      const raw = (Number(usdCents || 0) / 100) * (Number(cur.rate_per_usd_unit || 100) / 100);
+      const step = Number(cur.cash_rounding_step || 1);
+      const rounded = cur.decimals === 0 ? Math.round(raw / step) * step : raw;
+      return `${cur.symbol} ${rounded.toLocaleString(undefined, { minimumFractionDigits: cur.decimals, maximumFractionDigits: cur.decimals })}`;
+    }
+
     function render(p) {
       if (!p) return;
-      document.getElementById('orderMeta').textContent = `${p.orderType || 'TAKEAWAY'}${p.tableLabel ? ` · ${p.tableLabel}` : ''}`;
-      document.getElementById('itemsList').innerHTML = (p.items || []).map(i =>
-        `<div class="cart-row"><div><strong>${i.quantity} × ${i.name}</strong>${i.modifiers?.length ? `<div class="mods">${i.modifiers.join(' · ')}</div>` : ''}</div><strong>${fmt(i.unit_usd_cents * i.quantity)}</strong></div>`
-      ).join('') || '<div class="empty">Welcome! Waiting for items.</div>';
-      document.getElementById('sub').textContent = fmt(p.subtotalUsdCents);
-      document.getElementById('disc').textContent = `-${fmt(p.discountUsdCents)}`;
-      document.getElementById('tip').textContent = fmt(p.tipUsdCents);
-      document.getElementById('tot').textContent = fmt(p.totalUsdCents);
-      document.getElementById('lastReceipt').textContent = p.lastReceipt ? `Last Receipt: ${p.lastReceipt.receipt_number} (${p.lastReceipt.payment_status})` : '';
+      const cur = p.currency || { code: 'USD', symbol: '$', decimals: 2, rate_per_usd_unit: 100, cash_rounding_step: 1 };
+      const items = p.items || [];
+      const count = items.reduce((sum, i) => sum + Number(i.quantity || 1), 0);
+
+      document.getElementById('orderMeta').textContent =
+        `${p.orderType === 'DINE_IN' ? 'Dine-In' : 'Takeaway'}${p.tableLabel ? ` · ${p.tableLabel}` : ''}`;
+
+      const tabEl = document.getElementById('tabMeta');
+      tabEl.textContent = p.tabLabel ? `Tab: ${p.tabLabel}` : '';
+      tabEl.classList.toggle('hidden', !p.tabLabel);
+
+      document.getElementById('currencyBadge').textContent = cur.code;
+      document.getElementById('itemCountLabel').textContent = `${count} ${count === 1 ? 'item' : 'items'}`;
+
+      document.getElementById('itemsList').innerHTML = items.length ? items.map(i => `
+        <div class="cart-row">
+          <div>
+            <div><strong>${i.quantity} × ${i.name}</strong></div>
+            ${i.modifiers?.length ? `<div class="mods">${i.modifiers.join(' · ')}</div>` : ''}
+          </div>
+          <strong>${formatAmount(Number(i.unit_usd_cents || 0) * Number(i.quantity || 1), cur)}</strong>
+        </div>
+      `).join('') : '<div class="empty">Welcome! Waiting for your order.</div>';
+
+      document.getElementById('sub').textContent = formatAmount(p.subtotalUsdCents, cur);
+      document.getElementById('disc').textContent = `-${formatAmount(p.discountUsdCents, cur)}`;
+      document.getElementById('tip').textContent = formatAmount(p.tipUsdCents, cur);
+      document.getElementById('tot').textContent = formatAmount(p.totalUsdCents, cur);
+
+      const banner = document.getElementById('lastReceiptBanner');
+      if (p.lastReceipt) {
+        banner.textContent = `Thank you! Receipt ${p.lastReceipt.receipt_number} · ${p.lastReceipt.payment_status}`;
+        banner.classList.remove('hidden');
+      } else {
+        banner.classList.add('hidden');
+      }
     }
+
     try { render(JSON.parse(localStorage.getItem('pos_customer_state') || 'null')); } catch (_) {}
     channel?.addEventListener('message', (e) => render(e.data));
-    window.addEventListener('storage', (e) => { if (e.key === 'pos_customer_state' && e.newValue) render(JSON.parse(e.newValue)); });
+    window.addEventListener('storage', (e) => {
+      if (e.key === 'pos_customer_state' && e.newValue) render(JSON.parse(e.newValue));
+    });
   </script>
 </body>
 </html>
