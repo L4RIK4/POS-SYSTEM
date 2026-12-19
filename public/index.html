@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Cozy Coffee POS</title>
+  <title>Pastel Coffee POS</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -14,6 +14,7 @@
         <button type="button" class="menu-btn" data-menu="sales">Sales ▾</button>
         <div class="dropdown" id="menu-sales">
           <button type="button" data-action="open-held">Held Orders & Tabs</button>
+          <button type="button" data-action="open-receipts">Receipts & Voids</button>
           <button type="button" data-action="open-customer">Open Customer Display</button>
           <button type="button" data-action="open-kds">Open Barista KDS</button>
           <button type="button" data-action="clear-cart">Clear Cart</button>
@@ -22,6 +23,7 @@
       <div class="menu">
         <button type="button" class="menu-btn" data-menu="staff">Staff ▾</button>
         <div class="dropdown" id="menu-staff">
+          <button type="button" data-action="open-shifts">Shifts & Cash Counts</button>
           <button type="button" data-action="open-login">Sign In / Switch User</button>
           <button type="button" data-action="logout">Sign Out</button>
         </div>
@@ -34,6 +36,7 @@
         </div>
       </div>
     </nav>
+    <div class="shift-pill" id="shiftPill">Shift: Closed</div>
     <div class="session-pill" id="sessionPill">Guest (Not signed in)</div>
   </header>
 
@@ -53,7 +56,7 @@
         <h3>Add Menu Item (Requires Auth + Manager PIN)</h3>
         <div class="grid-2">
           <input name="sku" placeholder="SKU (e.g. LAT-01)" required />
-          <input name="name" placeholder="Item Name (e.g. Brown Sugar Latte)" required />
+          <input name="name" placeholder="Item Name (e.g. Strawberry Matcha)" required />
           <input name="price_usd_cents" type="number" min="0" placeholder="Base Price (USD cents, e.g. 350)" required />
           <input name="cost_usd_cents" type="number" min="0" placeholder="Cost (USD cents)" value="0" />
           <input name="stock_quantity" type="number" min="0" placeholder="Initial Stock" value="30" required />
@@ -128,10 +131,32 @@
         </div>
       </div>
 
-      <button type="button" id="checkoutBtn" class="btn primary full">Complete Sale & Route KDS</button>
+      <button type="button" id="checkoutBtn" class="btn primary full">Complete Sale & Issue Receipt</button>
       <div id="statusMessage" class="status-msg" role="status"></div>
     </aside>
   </main>
+
+  <!-- Receipts & Void Modal -->
+  <div id="receiptsModal" class="modal hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3>Sequential Receipts & Voids</h3>
+        <button type="button" id="closeReceiptsBtn" class="btn subtle">✕</button>
+      </div>
+      <div id="receiptsList" class="held-list"></div>
+    </div>
+  </div>
+
+  <!-- Shifts Modal -->
+  <div id="shiftsModal" class="modal hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h3>Shift Management & Blind Cash Count</h3>
+        <button type="button" id="closeShiftsBtn" class="btn subtle">✕</button>
+      </div>
+      <div id="shiftPanelContent" class="mod-groups"></div>
+    </div>
+  </div>
 
   <!-- Held Orders & Open Tabs Modal -->
   <div id="heldModal" class="modal hidden">
@@ -194,6 +219,8 @@
       products: [],
       modifierGroups: [],
       upsells: [],
+      openShift: null,
+      voidReasonCodes: [],
       cart: [],
       orderType: 'TAKEAWAY',
       tableLabel: '',
@@ -205,6 +232,7 @@
     };
 
     const el = {
+      shiftPill: document.getElementById('shiftPill'),
       sessionPill: document.getElementById('sessionPill'),
       currencySelect: document.getElementById('currencySelect'),
       searchInput: document.getElementById('searchInput'),
@@ -225,6 +253,12 @@
       checkoutBtn: document.getElementById('checkoutBtn'),
       clearCartBtn: document.getElementById('clearCartBtn'),
       statusMessage: document.getElementById('statusMessage'),
+      receiptsModal: document.getElementById('receiptsModal'),
+      receiptsList: document.getElementById('receiptsList'),
+      closeReceiptsBtn: document.getElementById('closeReceiptsBtn'),
+      shiftsModal: document.getElementById('shiftsModal'),
+      shiftPanelContent: document.getElementById('shiftPanelContent'),
+      closeShiftsBtn: document.getElementById('closeShiftsBtn'),
       heldModal: document.getElementById('heldModal'),
       heldList: document.getElementById('heldList'),
       closeHeldBtn: document.getElementById('closeHeldBtn'),
@@ -309,10 +343,14 @@
       channel?.postMessage(payload);
     }
 
-    function renderSession() {
+    function renderSessionAndShift() {
       el.sessionPill.textContent = state.user
         ? `${state.user.full_name} (${state.user.role})`
         : 'Guest (Not signed in)';
+      el.shiftPill.textContent = state.openShift
+        ? `Shift: ${state.openShift.shift_code}`
+        : 'Shift: Closed';
+      el.shiftPill.classList.toggle('open', Boolean(state.openShift));
     }
 
     function renderCurrencies() {
@@ -687,7 +725,7 @@
             el.tableLabelInput.classList.toggle('hidden', state.orderType !== 'DINE_IN');
             document.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.orderType === state.orderType));
             el.reusableCupCheckbox.checked = state.reusableCup;
-            el.holdLabelInput.value = state.label || order.label;
+            el.holdLabelInput.value = order.label;
 
             renderCart();
             syncCustomerDisplay();
@@ -710,15 +748,212 @@
       el.heldModal.classList.remove('hidden');
     }
 
+    async function openReceiptsModal() {
+      if (!state.token) {
+        setStatus('Sign in first via Staff ▸ Sign In.', true);
+        return;
+      }
+      const res = await fetch('/api/receipts', { headers: { Authorization: `Bearer ${state.token}` } });
+      const data = await res.json();
+      const receipts = data.receipts || [];
+      const reasons = data.voidReasonCodes || ['CUSTOMER_CHANGED_MIND', 'WRONG_ORDER_ENTRY', 'BARISTA_REMAKE', 'OTHER'];
+
+      if (!receipts.length) {
+        el.receiptsList.innerHTML = '<div class="empty">No receipts recorded yet.</div>';
+      } else {
+        el.receiptsList.innerHTML = receipts.map(r => `
+          <div class="held-card receipt-card">
+            <div>
+              <strong>${r.receipt_number}</strong>
+              <span class="status-badge ${r.status.toLowerCase()}">${r.status}</span>
+              <div class="muted small">${formatUsd(r.total_usd_cents)} · ${r.currency_code} · ${r.order_type}${r.table_label ? ` (${r.table_label})` : ''}</div>
+              ${r.void_reason_code ? `<div class="void-meta">Voided: ${r.void_reason_code}${r.void_note ? ` — ${r.void_note}` : ''}</div>` : ''}
+            </div>
+            <div class="row-actions">
+              <a class="btn subtle link-btn" href="/receipt.html?r=${encodeURIComponent(r.receipt_number)}" target="_blank">Print</a>
+              ${r.status === 'COMPLETED' ? `<button type="button" class="btn danger" data-void="${r.id}">Void</button>` : ''}
+            </div>
+          </div>
+        `).join('');
+
+        el.receiptsList.querySelectorAll('[data-void]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const saleId = Number(btn.dataset.void);
+            const reasonCode = prompt(`Void reason code:\n${reasons.join(', ')}`, reasons[0]);
+            if (!reasonCode) return;
+            const pin = prompt('Manager PIN (default 1234):', '1234');
+            if (!pin) return;
+            const note = prompt('Optional note:', '') || '';
+
+            const voidRes = await fetch(`/api/sales/${saleId}/void`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+              body: JSON.stringify({ reason_code: reasonCode.trim(), note, manager_pin: pin })
+            });
+            const voidData = await voidRes.json();
+            if (!voidRes.ok) {
+              setStatus(voidData.error || 'Void failed.', true);
+              return;
+            }
+            await loadAllData();
+            await openReceiptsModal();
+            setStatus(`Voided ${voidData.sale.receipt_number} and restored stock.`);
+          });
+        });
+      }
+
+      el.receiptsModal.classList.remove('hidden');
+    }
+
+    async function openShiftsModal() {
+      if (!state.token) {
+        setStatus('Sign in first via Staff ▸ Sign In.', true);
+        return;
+      }
+      const res = await fetch('/api/shifts', { headers: { Authorization: `Bearer ${state.token}` } });
+      const data = await res.json();
+      const current = data.current;
+      const history = data.shifts || [];
+
+      let html = '';
+      if (!current) {
+        html += `
+          <form id="openShiftForm" class="card">
+            <h3>Open New Shift</h3>
+            <div class="grid-2">
+              <input name="opening_float_usd_cents" type="number" min="0" value="10000" placeholder="Opening float (USD cents, e.g. 10000 = $100)" required />
+              <button type="submit" class="btn primary">Open Shift</button>
+            </div>
+          </form>
+        `;
+      } else {
+        html += `
+          <div class="card">
+            <h3>Active Shift: ${current.shift_code}</h3>
+            <div class="shift-metrics">
+              <div><span>Opening Float</span><strong>${formatUsd(current.opening_float_usd_cents)}</strong></div>
+              <div><span>Completed Sales</span><strong>${formatUsd(current.completed_sales_usd_cents)} (${current.completed_count})</strong></div>
+              <div><span>Cash Drops</span><strong>-${formatUsd(current.cash_drops_usd_cents)}</strong></div>
+              <div><span>Paid-Outs</span><strong>-${formatUsd(current.paid_outs_usd_cents)}</strong></div>
+              <div><span>Voided</span><strong>${current.voided_count} (${formatUsd(current.voided_usd_cents)})</strong></div>
+            </div>
+
+            <form id="cashEventForm" class="grid-2">
+              <select name="event_type">
+                <option value="DROP">Cash Drop</option>
+                <option value="PAID_OUT">Paid-Out</option>
+              </select>
+              <input name="amount_usd_cents" type="number" min="1" placeholder="Amount (USD cents)" required />
+              <input name="reason" placeholder="Reason (e.g. Milk run, safe drop)" />
+              <button type="submit" class="btn warm">Record Cash Event</button>
+            </form>
+
+            <form id="closeShiftForm" class="card">
+              <h4>Blind Close Shift (Manager PIN Required)</h4>
+              <div class="grid-2">
+                <input name="counted_cash_usd_cents" type="number" min="0" placeholder="Counted drawer cash (USD cents)" required />
+                <input name="manager_pin" type="password" placeholder="Manager PIN (default 1234)" required />
+                <input name="variance_note" placeholder="Variance note (if over/short)" />
+                <button type="submit" class="btn danger">Close Shift Blindly</button>
+              </div>
+            </form>
+          </div>
+        `;
+      }
+
+      html += `
+        <div class="held-list">
+          <h4>Recent Shifts</h4>
+          ${history.map(s => `
+            <div class="held-card">
+              <div>
+                <strong>${s.shift_code}</strong>
+                <span class="status-badge ${s.status === 'OPEN' ? 'completed' : 'voided'}">${s.status}</span>
+                <div class="muted small">Float ${formatUsd(s.opening_float_usd_cents)} · Sales ${formatUsd(s.completed_sales_usd_cents)}</div>
+                ${s.status === 'CLOSED'
+                  ? `<div class="muted small">Expected ${formatUsd(s.expected_cash_usd_cents)} · Counted ${formatUsd(s.counted_cash_usd_cents)} · Variance ${formatUsd(s.variance_usd_cents)}${s.variance_note ? ` (${s.variance_note})` : ''}</div>`
+                  : ''}
+              </div>
+            </div>
+          `).join('') || '<div class="empty">No shifts yet.</div>'}
+        </div>
+      `;
+
+      el.shiftPanelContent.innerHTML = html;
+
+      document.getElementById('openShiftForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const r = await fetch('/api/shifts/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+          body: JSON.stringify({ opening_float_usd_cents: Number(fd.get('opening_float_usd_cents')) })
+        });
+        const d = await r.json();
+        if (!r.ok) return setStatus(d.error || 'Could not open shift.', true);
+        await loadAllData();
+        await openShiftsModal();
+        setStatus(`Opened ${d.shift.shift_code}.`);
+      });
+
+      document.getElementById('cashEventForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const r = await fetch('/api/shifts/cash-event', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+          body: JSON.stringify({
+            event_type: fd.get('event_type'),
+            amount_usd_cents: Number(fd.get('amount_usd_cents')),
+            reason: fd.get('reason')
+          })
+        });
+        const d = await r.json();
+        if (!r.ok) return setStatus(d.error || 'Cash event failed.', true);
+        await loadAllData();
+        await openShiftsModal();
+        setStatus('Recorded cash drawer event.');
+      });
+
+      document.getElementById('closeShiftForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const r = await fetch('/api/shifts/close', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+          body: JSON.stringify({
+            counted_cash_usd_cents: Number(fd.get('counted_cash_usd_cents')),
+            manager_pin: fd.get('manager_pin'),
+            variance_note: fd.get('variance_note')
+          })
+        });
+        const d = await r.json();
+        if (!r.ok) return setStatus(d.error || 'Close shift failed.', true);
+        await loadAllData();
+        await openShiftsModal();
+        setStatus(`Closed ${d.shift.shift_code} · Variance ${formatUsd(d.shift.variance_usd_cents)}.`);
+      });
+
+      el.shiftsModal.classList.remove('hidden');
+    }
+
     async function loadAllData() {
-      const [fxRes, prodRes, modRes] = await Promise.all([
+      const [healthRes, fxRes, prodRes, modRes] = await Promise.all([
+        fetch('/api/health'),
         fetch('/api/currencies'),
         fetch('/api/products'),
         fetch('/api/modifiers')
       ]);
+      const healthData = await healthRes.json();
       const fxData = await fxRes.json();
       const prodData = await prodRes.json();
       const modData = await modRes.json();
+
+      state.openShift = healthData.openShift || null;
+      state.voidReasonCodes = healthData.voidReasonCodes || [];
+      if (healthData.businessName) {
+        document.querySelector('.brand').textContent = `☕ ${healthData.businessName}`;
+      }
 
       state.currencies = fxData.currencies || [];
       if (!state.currencies.some(c => c.code === state.currencyCode) && state.currencies[0]) {
@@ -728,6 +963,7 @@
       state.modifierGroups = modData.groups || [];
       state.upsells = modData.upsells || [];
 
+      renderSessionAndShift();
       renderCurrencies();
       renderProducts();
       renderCart();
@@ -737,6 +973,8 @@
     el.holdOrderBtn.addEventListener('click', () => saveHeldOrder('HOLD'));
     el.saveTabBtn.addEventListener('click', () => saveHeldOrder('TAB'));
     el.closeHeldBtn.addEventListener('click', () => el.heldModal.classList.add('hidden'));
+    el.closeReceiptsBtn.addEventListener('click', () => el.receiptsModal.classList.add('hidden'));
+    el.closeShiftsBtn.addEventListener('click', () => el.shiftsModal.classList.add('hidden'));
 
     document.querySelectorAll('.seg-btn').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -774,28 +1012,24 @@
     document.querySelectorAll('.dropdown button').forEach(btn => {
       btn.addEventListener('click', async () => {
         const action = btn.dataset.action;
-        if (action === 'open-held') {
-          await openHeldModal();
-        } else if (action === 'open-customer') {
-          window.open('/customer.html', 'pos_customer', 'width=960,height=680');
-        } else if (action === 'open-kds') {
-          window.open('/kds.html', 'pos_kds', 'width=1200,height=780');
-        } else if (action === 'clear-cart') {
-          resetOrderState();
-        } else if (action === 'open-login') {
-          el.loginModal.classList.remove('hidden');
-        } else if (action === 'logout') {
+        if (action === 'open-held') await openHeldModal();
+        else if (action === 'open-receipts') await openReceiptsModal();
+        else if (action === 'open-shifts') await openShiftsModal();
+        else if (action === 'open-customer') window.open('/customer.html', 'pos_customer', 'width=960,height=680');
+        else if (action === 'open-kds') window.open('/kds.html', 'pos_kds', 'width=1200,height=780');
+        else if (action === 'clear-cart') resetOrderState();
+        else if (action === 'open-login') el.loginModal.classList.remove('hidden');
+        else if (action === 'logout') {
           state.token = '';
           state.user = null;
           localStorage.removeItem('pos_token');
           localStorage.removeItem('pos_user');
-          renderSession();
+          renderSessionAndShift();
           setStatus('Signed out.');
-        } else if (action === 'toggle-product-form') {
-          el.addProductForm.classList.toggle('hidden');
-        } else if (action === 'refresh-data') {
+        } else if (action === 'toggle-product-form') el.addProductForm.classList.toggle('hidden');
+        else if (action === 'refresh-data') {
           await loadAllData();
-          setStatus('Catalog, FX rates, and modifiers refreshed.');
+          setStatus('Catalog, FX rates, modifiers, and shift refreshed.');
         }
       });
     });
@@ -826,38 +1060,26 @@
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: form.get('username'),
-          password: form.get('password')
-        })
+        body: JSON.stringify({ username: form.get('username'), password: form.get('password') })
       });
       const data = await res.json();
-      if (!res.ok) {
-        setStatus(data.error || 'Login failed.', true);
-        return;
-      }
+      if (!res.ok) return setStatus(data.error || 'Login failed.', true);
       state.token = data.token;
       state.user = data.user;
       localStorage.setItem('pos_token', state.token);
       localStorage.setItem('pos_user', JSON.stringify(state.user));
       el.loginModal.classList.add('hidden');
-      renderSession();
+      renderSessionAndShift();
       setStatus(`Signed in as ${state.user.full_name}.`);
     });
 
     el.addProductForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (!state.token) {
-        setStatus('Sign in first via Staff ▸ Sign In.', true);
-        return;
-      }
+      if (!state.token) return setStatus('Sign in first via Staff ▸ Sign In.', true);
       const form = new FormData(el.addProductForm);
       const res = await fetch('/api/products', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${state.token}`
-        },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
         body: JSON.stringify({
           sku: form.get('sku'),
           name: form.get('name'),
@@ -870,10 +1092,7 @@
         })
       });
       const data = await res.json();
-      if (!res.ok) {
-        setStatus(data.error || 'Could not add product.', true);
-        return;
-      }
+      if (!res.ok) return setStatus(data.error || 'Could not add product.', true);
       el.addProductForm.reset();
       el.addProductForm.classList.add('hidden');
       await loadAllData();
@@ -881,21 +1100,12 @@
     });
 
     el.checkoutBtn.addEventListener('click', async () => {
-      if (!state.token) {
-        setStatus('Sign in first via Staff ▸ Sign In.', true);
-        return;
-      }
-      if (!state.cart.length) {
-        setStatus('Add items to the cart before checkout.', true);
-        return;
-      }
+      if (!state.token) return setStatus('Sign in first via Staff ▸ Sign In.', true);
+      if (!state.cart.length) return setStatus('Add items to the cart before checkout.', true);
 
       const res = await fetch('/api/sales', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${state.token}`
-        },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
         body: JSON.stringify({
           currency_code: state.currencyCode,
           order_type: state.orderType,
@@ -910,29 +1120,16 @@
         })
       });
       const data = await res.json();
-      if (!res.ok) {
-        setStatus(data.error || 'Checkout failed.', true);
-        return;
-      }
+      if (!res.ok) return setStatus(data.error || 'Checkout failed.', true);
 
       const receipt = data.sale;
       resetOrderState();
       await loadAllData();
       syncCustomerDisplay(receipt);
-      const stations = (receipt.tickets || []).map(t => t.station).join(', ');
-      setStatus(`Sale ${receipt.receipt_number} complete (${formatUsd(receipt.total_usd_cents)}) · KDS: ${stations || 'None'}`);
+      setStatus(`Receipt ${receipt.receipt_number} issued (${formatUsd(receipt.total_usd_cents)})`);
     });
 
-    (async () => {
-      renderSession();
-      try {
-        const health = await fetch('/api/health').then(r => r.json());
-        if (health.businessName) {
-          document.querySelector('.brand').textContent = `☕ ${health.businessName}`;
-        }
-      } catch (_) {}
-      await loadAllData();
-    })();
+    loadAllData();
   </script>
 </body>
 </html>

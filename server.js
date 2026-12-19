@@ -25,6 +25,15 @@ const ALL_PERMISSIONS = [
   'kds'
 ];
 
+const VOID_REASON_CODES = [
+  'CUSTOMER_CHANGED_MIND',
+  'WRONG_ORDER_ENTRY',
+  'BARISTA_REMAKE',
+  'OUT_OF_STOCK',
+  'PAYMENT_ERROR',
+  'OTHER'
+];
+
 const db = new DatabaseSync('pos.db');
 db.exec('PRAGMA foreign_keys = ON;');
 
@@ -112,6 +121,11 @@ db.exec(`
   INSERT OR IGNORE INTO shop_settings (id, business_name, manager_pin)
   VALUES (1, 'Franco''s Grill & Coffee', '${DEFAULT_MANAGER_PIN.replace(/'/g, "''")}');
 
+  CREATE TABLE IF NOT EXISTS receipt_sequences (
+    seq_date TEXT PRIMARY KEY,
+    last_number INTEGER NOT NULL DEFAULT 0
+  );
+
   CREATE TABLE IF NOT EXISTS currencies (
     code TEXT PRIMARY KEY,
     symbol TEXT NOT NULL,
@@ -193,11 +207,38 @@ db.exec(`
     updated_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
   );
 
+  CREATE TABLE IF NOT EXISTS shifts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    shift_code TEXT NOT NULL UNIQUE,
+    opened_by INTEGER NOT NULL REFERENCES users(id),
+    closed_by INTEGER REFERENCES users(id),
+    opening_float_usd_cents INTEGER NOT NULL DEFAULT 0 CHECK (opening_float_usd_cents >= 0),
+    cash_drops_usd_cents INTEGER NOT NULL DEFAULT 0 CHECK (cash_drops_usd_cents >= 0),
+    paid_outs_usd_cents INTEGER NOT NULL DEFAULT 0 CHECK (paid_outs_usd_cents >= 0),
+    expected_cash_usd_cents INTEGER,
+    counted_cash_usd_cents INTEGER,
+    variance_usd_cents INTEGER,
+    variance_note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'CLOSED')),
+    opened_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours')),
+    closed_at TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS shift_cash_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    shift_id INTEGER NOT NULL REFERENCES shifts(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL CHECK (event_type IN ('DROP', 'PAID_OUT')),
+    amount_usd_cents INTEGER NOT NULL CHECK (amount_usd_cents > 0),
+    reason TEXT NOT NULL DEFAULT '',
+    created_by INTEGER NOT NULL REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
+  );
+
   CREATE TABLE IF NOT EXISTS inventory_movements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     product_id INTEGER NOT NULL REFERENCES products(id),
     quantity_delta INTEGER NOT NULL,
-    reason TEXT NOT NULL CHECK (reason IN ('INITIAL', 'RESTOCK', 'SALE', 'RETURN', 'ADJUSTMENT')),
+    reason TEXT NOT NULL CHECK (reason IN ('INITIAL', 'RESTOCK', 'SALE', 'RETURN', 'ADJUSTMENT', 'VOID')),
     reference_sale_id INTEGER,
     note TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
@@ -226,6 +267,8 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS sales (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     receipt_number TEXT NOT NULL UNIQUE,
+    shift_id INTEGER REFERENCES shifts(id),
+    cashier_id INTEGER REFERENCES users(id),
     currency_code TEXT NOT NULL REFERENCES currencies(code),
     order_type TEXT NOT NULL DEFAULT 'TAKEAWAY' CHECK (order_type IN ('DINE_IN', 'TAKEAWAY')),
     table_label TEXT NOT NULL DEFAULT '',
@@ -233,7 +276,11 @@ db.exec(`
     subtotal_usd_cents INTEGER NOT NULL DEFAULT 0 CHECK (subtotal_usd_cents >= 0),
     discount_usd_cents INTEGER NOT NULL DEFAULT 0 CHECK (discount_usd_cents >= 0),
     total_usd_cents INTEGER NOT NULL CHECK (total_usd_cents >= 0),
-    status TEXT NOT NULL DEFAULT 'COMPLETED' CHECK (status IN ('COMPLETED', 'REFUNDED')),
+    status TEXT NOT NULL DEFAULT 'COMPLETED' CHECK (status IN ('COMPLETED', 'VOIDED', 'REFUNDED')),
+    void_reason_code TEXT,
+    void_note TEXT,
+    voided_by INTEGER REFERENCES users(id),
+    voided_at TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
   );
 
@@ -267,18 +314,52 @@ db.exec(`
     items_json TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
   );
+
+  CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    action TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    actor_id INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
+  );
 `);
 
 ensureColumn('categories', 'default_station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
 ensureColumn('products', 'station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
 ensureColumn('products', 'is_pinned', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('sales', 'shift_id', 'INTEGER REFERENCES shifts(id)');
+ensureColumn('sales', 'cashier_id', 'INTEGER REFERENCES users(id)');
 ensureColumn('sales', 'order_type', "TEXT NOT NULL DEFAULT 'TAKEAWAY'");
 ensureColumn('sales', 'table_label', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('sales', 'reusable_cup', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('sales', 'subtotal_usd_cents', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('sales', 'discount_usd_cents', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('sales', 'void_reason_code', 'TEXT');
+ensureColumn('sales', 'void_note', 'TEXT');
+ensureColumn('sales', 'voided_by', 'INTEGER REFERENCES users(id)');
+ensureColumn('sales', 'voided_at', 'TEXT');
 ensureColumn('sale_items', 'modifiers_price_usd_cents', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('sale_items', 'station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
+
+function nextSequentialReceiptNumber() {
+  const compact = getShopCompactDateString();
+  const row = db.prepare('SELECT last_number FROM receipt_sequences WHERE seq_date = ?').get(compact);
+  const nextNum = (row ? Number(row.last_number) : 0) + 1;
+  db.prepare(`
+    INSERT INTO receipt_sequences (seq_date, last_number) VALUES (?, ?)
+    ON CONFLICT(seq_date) DO UPDATE SET last_number = excluded.last_number
+  `).run(compact, nextNum);
+  return `RCP-${compact}-${String(nextNum).padStart(4, '0')}`;
+}
+
+function writeAudit(actorId, action, entityType, entityId, detail = '') {
+  db.prepare(`
+    INSERT INTO audit_logs (action, entity_type, entity_id, detail, actor_id)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(action, entityType, String(entityId), detail, actorId || null);
+}
 
 // Seed modifier groups once
 const seedGroups = [
@@ -386,12 +467,57 @@ function requireAuth(req, res, next) {
   next();
 }
 
+function getOpenShift() {
+  return db.prepare(`
+    SELECT s.*, u.full_name AS opened_by_name
+    FROM shifts s
+    JOIN users u ON u.id = s.opened_by
+    WHERE s.status = 'OPEN'
+    ORDER BY s.id DESC LIMIT 1
+  `).get();
+}
+
+function computeShiftSummary(shiftId) {
+  const shift = db.prepare('SELECT * FROM shifts WHERE id = ?').get(shiftId);
+  if (!shift) return null;
+  const salesAgg = db.prepare(`
+    SELECT
+      COUNT(*) AS completed_count,
+      COALESCE(SUM(total_usd_cents), 0) AS completed_sales_usd_cents
+    FROM sales
+    WHERE shift_id = ? AND status = 'COMPLETED'
+  `).get(shiftId);
+  const voidAgg = db.prepare(`
+    SELECT COUNT(*) AS voided_count, COALESCE(SUM(total_usd_cents), 0) AS voided_usd_cents
+    FROM sales
+    WHERE shift_id = ? AND status = 'VOIDED'
+  `).get(shiftId);
+
+  const expectedCash =
+    Number(shift.opening_float_usd_cents || 0) +
+    Number(salesAgg.completed_sales_usd_cents || 0) -
+    Number(shift.cash_drops_usd_cents || 0) -
+    Number(shift.paid_outs_usd_cents || 0);
+
+  return {
+    ...shift,
+    completed_count: Number(salesAgg.completed_count || 0),
+    completed_sales_usd_cents: Number(salesAgg.completed_sales_usd_cents || 0),
+    voided_count: Number(voidAgg.voided_count || 0),
+    voided_usd_cents: Number(voidAgg.voided_usd_cents || 0),
+    expected_cash_usd_cents: expectedCash
+  };
+}
+
 app.get('/api/health', (req, res) => {
+  const openShift = getOpenShift();
   res.json({
     ok: true,
     businessName: getCurrentBusinessName(),
     date: getShopDateString(),
-    permissionsCount: ALL_PERMISSIONS.length
+    permissionsCount: ALL_PERMISSIONS.length,
+    voidReasonCodes: VOID_REASON_CODES,
+    openShift: openShift ? computeShiftSummary(openShift.id) : null
   });
 });
 
@@ -476,6 +602,7 @@ app.post('/api/products', requireAuth, requireManagerPin, (req, res) => {
       VALUES (?, ?, 'INITIAL', 'Initial stock')
     `).run(productId, Number(stock_quantity));
 
+    writeAudit(req.user.id, 'PRODUCT_CREATE', 'product', productId, `${sku} - ${name}`);
     return db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
   });
 
@@ -550,6 +677,181 @@ app.delete('/api/orders/held/:id', requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
+// Phase 2: Shifts
+app.get('/api/shifts', requireAuth, (req, res) => {
+  const rows = db.prepare('SELECT * FROM shifts ORDER BY id DESC LIMIT 25').all();
+  const summaries = rows.map(r => computeShiftSummary(r.id));
+  const current = summaries.find(s => s.status === 'OPEN') || null;
+  res.json({ current, shifts: summaries });
+});
+
+app.post('/api/shifts/open', requireAuth, (req, res) => {
+  const existing = getOpenShift();
+  if (existing) {
+    return res.status(409).json({ error: `Shift ${existing.shift_code} is already open.` });
+  }
+  const openingFloat = Math.max(0, Number(req.body?.opening_float_usd_cents || 0));
+  const shiftCode = `SHF-${getShopCompactDateString()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+  const info = db.prepare(`
+    INSERT INTO shifts (shift_code, opened_by, opening_float_usd_cents)
+    VALUES (?, ?, ?)
+  `).run(shiftCode, req.user.id, openingFloat);
+
+  const shiftId = Number(info.lastInsertRowid);
+  writeAudit(req.user.id, 'SHIFT_OPEN', 'shift', shiftId, `${shiftCode} float=${openingFloat}`);
+  res.status(201).json({ shift: computeShiftSummary(shiftId) });
+});
+
+app.post('/api/shifts/cash-event', requireAuth, (req, res) => {
+  const openShift = getOpenShift();
+  if (!openShift) return res.status(400).json({ error: 'No open shift.' });
+
+  const eventType = String(req.body?.event_type || '').toUpperCase();
+  const amount = Math.round(Number(req.body?.amount_usd_cents || 0));
+  const reason = String(req.body?.reason || '').trim();
+  if (!['DROP', 'PAID_OUT'].includes(eventType) || amount <= 0) {
+    return res.status(400).json({ error: 'Valid event_type (DROP/PAID_OUT) and positive amount_usd_cents are required.' });
+  }
+
+  runInTransaction(() => {
+    db.prepare(`
+      INSERT INTO shift_cash_events (shift_id, event_type, amount_usd_cents, reason, created_by)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(openShift.id, eventType, amount, reason, req.user.id);
+
+    if (eventType === 'DROP') {
+      db.prepare('UPDATE shifts SET cash_drops_usd_cents = cash_drops_usd_cents + ? WHERE id = ?')
+        .run(amount, openShift.id);
+    } else {
+      db.prepare('UPDATE shifts SET paid_outs_usd_cents = paid_outs_usd_cents + ? WHERE id = ?')
+        .run(amount, openShift.id);
+    }
+
+    writeAudit(req.user.id, `SHIFT_${eventType}`, 'shift', openShift.id, `${amount} (${reason})`);
+  });
+
+  res.json({ shift: computeShiftSummary(openShift.id) });
+});
+
+app.post('/api/shifts/close', requireAuth, requireManagerPin, (req, res) => {
+  const openShift = getOpenShift();
+  if (!openShift) return res.status(400).json({ error: 'No open shift to close.' });
+
+  const countedCash = Math.max(0, Math.round(Number(req.body?.counted_cash_usd_cents || 0)));
+  const varianceNote = String(req.body?.variance_note || '').trim();
+
+  const closed = runInTransaction(() => {
+    const summary = computeShiftSummary(openShift.id);
+    const variance = countedCash - summary.expected_cash_usd_cents;
+
+    db.prepare(`
+      UPDATE shifts
+      SET status = 'CLOSED',
+          closed_by = ?,
+          expected_cash_usd_cents = ?,
+          counted_cash_usd_cents = ?,
+          variance_usd_cents = ?,
+          variance_note = ?,
+          closed_at = datetime('now', '+7 hours')
+      WHERE id = ?
+    `).run(req.user.id, summary.expected_cash_usd_cents, countedCash, variance, varianceNote, openShift.id);
+
+    writeAudit(req.user.id, 'SHIFT_CLOSE', 'shift', openShift.id, `counted=${countedCash} variance=${variance}`);
+    return computeShiftSummary(openShift.id);
+  });
+
+  res.json({ shift: closed });
+});
+
+// Phase 2: Receipts & Void/Refund
+app.get('/api/receipts', requireAuth, (req, res) => {
+  const rows = db.prepare(`
+    SELECT s.*, u.full_name AS cashier_name
+    FROM sales s
+    LEFT JOIN users u ON u.id = s.cashier_id
+    ORDER BY s.id DESC LIMIT 50
+  `).all();
+  res.json({ receipts: rows, voidReasonCodes: VOID_REASON_CODES });
+});
+
+app.get('/api/receipts/:receiptNumber', (req, res) => {
+  const sale = db.prepare(`
+    SELECT s.*, u.full_name AS cashier_name
+    FROM sales s
+    LEFT JOIN users u ON u.id = s.cashier_id
+    WHERE s.receipt_number = ?
+  `).get(req.params.receiptNumber);
+
+  if (!sale) return res.status(404).json({ error: 'Receipt not found.' });
+
+  const items = db.prepare(`
+    SELECT si.*, p.name AS product_name, p.sku
+    FROM sale_items si
+    JOIN products p ON p.id = si.product_id
+    WHERE si.sale_id = ?
+  `).all(sale.id);
+
+  const mods = db.prepare(`
+    SELECT sim.sale_item_id, sim.modifier_name, sim.price_delta_usd_cents
+    FROM sale_item_modifiers sim
+    JOIN sale_items si ON si.id = sim.sale_item_id
+    WHERE si.sale_id = ?
+  `).all(sale.id);
+
+  const enrichedItems = items.map(it => ({
+    ...it,
+    modifiers: mods.filter(m => m.sale_item_id === it.id)
+  }));
+
+  res.json({
+    businessName: getCurrentBusinessName(),
+    sale,
+    items: enrichedItems
+  });
+});
+
+app.post('/api/sales/:id/void', requireAuth, requireManagerPin, (req, res) => {
+  const saleId = Number(req.params.id);
+  const reasonCode = String(req.body?.reason_code || '').toUpperCase();
+  const note = String(req.body?.note || '').trim();
+
+  if (!VOID_REASON_CODES.includes(reasonCode)) {
+    return res.status(400).json({ error: 'Valid void reason_code is required.' });
+  }
+
+  const updated = runInTransaction(() => {
+    const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(saleId);
+    if (!sale) throw new Error('Sale not found.');
+    if (sale.status !== 'COMPLETED') throw new Error(`Sale is already ${sale.status}.`);
+
+    const items = db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(saleId);
+    for (const item of items) {
+      db.prepare('UPDATE products SET stock_quantity = stock_quantity + ? WHERE id = ?')
+        .run(item.quantity, item.product_id);
+      db.prepare(`
+        INSERT INTO inventory_movements (product_id, quantity_delta, reason, reference_sale_id, note)
+        VALUES (?, ?, 'VOID', ?, ?)
+      `).run(item.product_id, item.quantity, saleId, `${sale.receipt_number} (${reasonCode})`);
+    }
+
+    db.prepare(`
+      UPDATE sales
+      SET status = 'VOIDED',
+          void_reason_code = ?,
+          void_note = ?,
+          voided_by = ?,
+          voided_at = datetime('now', '+7 hours')
+      WHERE id = ?
+    `).run(reasonCode, note, req.user.id, saleId);
+
+    writeAudit(req.user.id, 'SALE_VOID', 'sale', saleId, `${sale.receipt_number} ${reasonCode} ${note}`);
+    return db.prepare('SELECT * FROM sales WHERE id = ?').get(saleId);
+  });
+
+  res.json({ sale: updated });
+});
+
 app.post('/api/sales', requireAuth, (req, res) => {
   const {
     currency_code = 'USD',
@@ -567,6 +869,8 @@ app.post('/api/sales', requireAuth, (req, res) => {
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'At least one item is required.' });
   }
+
+  const openShift = getOpenShift();
 
   const cupRule = db.prepare(`
     SELECT discount_usd_cents FROM upsell_rules WHERE rule_type = 'REUSABLE_CUP' AND is_active = 1 LIMIT 1
@@ -624,16 +928,18 @@ app.post('/api/sales', requireAuth, (req, res) => {
 
     const discountUsdCents = Math.min(subtotalUsdCents, cupDiscountCents);
     const totalUsdCents = Math.max(0, subtotalUsdCents - discountUsdCents);
-    const receiptNumber = `RCP-${getShopCompactDateString()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const receiptNumber = nextSequentialReceiptNumber();
 
     const saleInfo = db.prepare(`
       INSERT INTO sales (
-        receipt_number, currency_code, order_type, table_label,
+        receipt_number, shift_id, cashier_id, currency_code, order_type, table_label,
         reusable_cup, subtotal_usd_cents, discount_usd_cents, total_usd_cents
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       receiptNumber,
+      openShift ? openShift.id : null,
+      req.user.id,
       String(currency_code).toUpperCase(),
       normalizedOrderType,
       cleanTableLabel,
@@ -703,6 +1009,7 @@ app.post('/api/sales', requireAuth, (req, res) => {
     return {
       id: saleId,
       receipt_number: receiptNumber,
+      shift_id: openShift ? openShift.id : null,
       order_type: normalizedOrderType,
       table_label: cleanTableLabel,
       subtotal_usd_cents: subtotalUsdCents,

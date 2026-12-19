@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Barista KDS — Cozy Coffee POS</title>
+  <title>Barista KDS — Pastel Coffee POS</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body class="kds-body">
@@ -85,10 +85,7 @@
         btn.addEventListener('click', async () => {
           await fetch(`/api/kds/tickets/${btn.dataset.id}/status`, {
             method: 'PATCH',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`
-            },
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
             body: JSON.stringify({ status: btn.dataset.status })
           });
           loadTickets();
