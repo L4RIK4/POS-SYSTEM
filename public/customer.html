@@ -3,90 +3,103 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Customer Display</title>
+  <title>Customer Display — Multi-Currency POS</title>
   <link rel="stylesheet" href="/styles.css" />
-  <style>
-    body { background: #e2e8f0; }
-    .customer-screen { max-width: 920px; margin: 22px auto; padding: 0 18px; }
-    .ad-carousel-shell {
-      position: relative;
-      margin: 14px auto 10px;
-      width: 100%;
-      max-width: 760px;
-      height: 360px;
-      border-radius: 12px;
-      overflow: hidden;
-      border: 1px solid var(--border);
-      background: #0f2540;
-    }
-    .ad-carousel-track { display: flex; width: 100%; height: 100%; transition: transform 0.35s ease; }
-    .ad-carousel-slide { flex: 0 0 100%; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; overflow: hidden; }
-    .ad-carousel-slide img.ad-fit-image { width: 100%; height: 100%; object-fit: cover; display: block; }
-    .carousel-nav-btn {
-      position: absolute;
-      top: 50%;
-      transform: translateY(-50%);
-      z-index: 10;
-      width: 42px;
-      height: 42px;
-      border-radius: 999px;
-      background: rgba(15, 37, 64, 0.72);
-      color: #fff;
-      border: 1px solid rgba(255, 255, 255, 0.35);
-      font-size: 1.35rem;
-      cursor: pointer;
-    }
-    .carousel-prev-btn { left: 12px; }
-    .carousel-next-btn { right: 12px; }
-  </style>
 </head>
-<body>
-  <div class="customer-screen">
-    <div class="card" id="idleAdView" style="text-align:center;">
-      <h2 id="idleAdTitle">Welcome!</h2>
-      <p id="idleAdMessage"></p>
-      <div class="ad-carousel-shell">
-        <button type="button" class="carousel-nav-btn carousel-prev-btn" onclick="stepAdSlide(-1)">‹</button>
-        <div class="ad-carousel-track" id="adCarouselTrack"></div>
-        <button type="button" class="carousel-nav-btn carousel-next-btn" onclick="stepAdSlide(1)">›</button>
-      </div>
-      <div id="slideIndicatorText">Slide 1 of 1</div>
-    </div>
+<body class="customer-body">
+  <div class="customer-shell">
+    <header class="customer-header">
+      <div id="shopTitle">Welcome</div>
+      <div id="currencyBadge" class="badge">USD</div>
+    </header>
+
+    <main class="customer-main">
+      <section class="customer-items-card">
+        <h2>Order Summary</h2>
+        <div id="customerItems" class="customer-items">
+          <div class="empty">Ready for your order.</div>
+        </div>
+      </section>
+
+      <aside class="customer-totals-card">
+        <div class="label">Total Due</div>
+        <div id="customerConvertedTotal" class="big-total">$ 0.00</div>
+        <div id="customerUsdTotal" class="sub-total">USD $0.00</div>
+        <div id="receiptBanner" class="receipt-banner hidden"></div>
+      </aside>
+    </main>
   </div>
+
   <script>
-    const CHANNEL_NAME = 'pos_customer_display';
-    const AD_STORAGE_KEY = 'pos_customer_ad_config';
-    const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(CHANNEL_NAME) : null;
-    let slideTimer = null;
-    let currentSlideIdx = 0;
+    const channel = 'BroadcastChannel' in window ? new BroadcastChannel('pos_customer_display') : null;
 
-    function getAdSlides() {
+    const el = {
+      shopTitle: document.getElementById('shopTitle'),
+      currencyBadge: document.getElementById('currencyBadge'),
+      customerItems: document.getElementById('customerItems'),
+      customerConvertedTotal: document.getElementById('customerConvertedTotal'),
+      customerUsdTotal: document.getElementById('customerUsdTotal'),
+      receiptBanner: document.getElementById('receiptBanner')
+    };
+
+    function formatConverted(usdCents, cur) {
+      const c = cur || { code: 'USD', symbol: '$', decimals: 2, rate_per_usd_unit: 100, cash_rounding_step: 1 };
+      const raw = (Number(usdCents || 0) / 100) * (Number(c.rate_per_usd_unit || 100) / 100);
+      const step = Number(c.cash_rounding_step || 1);
+      const rounded = c.decimals === 0 ? Math.round(raw / step) * step : raw;
+      return `${c.symbol} ${rounded.toLocaleString(undefined, {
+        minimumFractionDigits: c.decimals,
+        maximumFractionDigits: c.decimals
+      })}`;
+    }
+
+    function renderDisplay(payload) {
+      if (!payload) return;
+      const cur = payload.currency || { code: 'USD' };
+      el.currencyBadge.textContent = cur.code;
+
+      const items = payload.items || [];
+      if (!items.length) {
+        el.customerItems.innerHTML = '<div class="empty">Ready for your order.</div>';
+      } else {
+        el.customerItems.innerHTML = items.map(item => `
+          <div class="customer-row">
+            <span>${item.quantity} × ${item.name}</span>
+            <strong>${formatConverted(item.price_usd_cents * item.quantity, cur)}</strong>
+          </div>
+        `).join('');
+      }
+
+      const subtotal = Number(payload.subtotalUsdCents || 0);
+      el.customerConvertedTotal.textContent = formatConverted(subtotal, cur);
+      el.customerUsdTotal.textContent = `USD $${(subtotal / 100).toFixed(2)}`;
+
+      if (payload.lastReceipt && !items.length) {
+        el.receiptBanner.textContent = `Thank you! Receipt ${payload.lastReceipt.receipt_number}`;
+        el.receiptBanner.classList.remove('hidden');
+      } else {
+        el.receiptBanner.classList.add('hidden');
+      }
+    }
+
+    (async () => {
       try {
-        const saved = JSON.parse(localStorage.getItem(AD_STORAGE_KEY) || '{}');
-        if (Array.isArray(saved.slides) && saved.slides.length) return saved.slides;
-      } catch {}
-      return [{ title: "Welcome to Franco's Grill", message: 'Freshly grilled & ready to serve!', imageDataUrl: '', seconds: 5 }];
-    }
+        const health = await fetch('/api/health').then(r => r.json());
+        if (health.businessName) el.shopTitle.textContent = health.businessName;
+      } catch (_) {}
 
-    function renderSlideAtIndex(idx) {
-      const slides = getAdSlides();
-      const safeIdx = ((idx % slides.length) + slides.length) % slides.length;
-      currentSlideIdx = safeIdx;
-      const slide = slides[safeIdx];
-      document.getElementById('idleAdTitle').textContent = slide.title || 'Welcome';
-      document.getElementById('idleAdMessage').textContent = slide.message || '';
-      const track = document.getElementById('adCarouselTrack');
-      track.innerHTML = slides.map(s => `<div class="ad-carousel-slide">${s.imageDataUrl ? `<img class="ad-fit-image" src="${s.imageDataUrl}" alt="" />` : `<div style="color:#fff; padding:24px;">${s.title || ''}</div>`}</div>`).join('');
-      track.style.transform = `translateX(-${safeIdx * 100}%)`;
-      const secs = Math.max(2, Math.min(60, Number(slide.seconds) || 5));
-      document.getElementById('slideIndicatorText').textContent = `Slide ${safeIdx + 1} of ${slides.length} • ${secs}s`;
-      if (slideTimer) clearTimeout(slideTimer);
-      if (slides.length > 1) slideTimer = setTimeout(() => renderSlideAtIndex(safeIdx + 1), secs * 1000);
-    }
+      try {
+        const saved = JSON.parse(localStorage.getItem('pos_customer_state') || 'null');
+        renderDisplay(saved);
+      } catch (_) {}
+    })();
 
-    function stepAdSlide(delta) { renderSlideAtIndex(currentSlideIdx + delta); }
-    if (channel) channel.onmessage = () => renderSlideAtIndex(0);
-    renderSlideAtIndex(0);
+    channel?.addEventListener('message', (event) => renderDisplay(event.data));
+    window.addEventListener('storage', (event) => {
+      if (event.key === 'pos_customer_state' && event.newValue) {
+        renderDisplay(JSON.parse(event.newValue));
+      }
+    });
   </script>
 </body>
 </html>

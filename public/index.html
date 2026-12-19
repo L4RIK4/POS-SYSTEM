@@ -7,48 +7,442 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <header>
-    <h1 id="headerBrandTitle" style="margin:0;">Multi-Currency POS</h1>
-    <div class="dept-groups-bar">
-      <div class="dept-dropdown-wrap" id="deptSalesWrap">
-        <button type="button" class="dept-toggle-btn" onclick="toggleDeptDropdown('deptSalesWrap', event)">Sales ▾</button>
-        <div class="dept-dropdown-menu">
-          <button type="button" class="btn-secondary" onclick="switchTab('register')">Cashier Register</button>
-          <button type="button" class="btn-secondary" onclick="switchTab('drawer')">Cash Drawer</button>
-          <button type="button" class="btn-secondary" onclick="switchTab('receipts')">Receipts &amp; Refunds</button>
-          <button type="button" class="btn-secondary" onclick="switchTab('reports')">Reports &amp; Profit</button>
-          <button type="button" class="btn-secondary" onclick="switchTab('catalogue')">Catalogue &amp; Stock</button>
+  <header class="topbar">
+    <div class="brand">Multi-Currency POS</div>
+    <nav class="nav-menus">
+      <div class="menu">
+        <button type="button" class="menu-btn" data-menu="sales">Sales ▾</button>
+        <div class="dropdown" id="menu-sales">
+          <button type="button" data-action="view-register">Register</button>
+          <button type="button" data-action="open-customer">Open Customer Display</button>
+          <button type="button" data-action="clear-cart">Clear Cart</button>
         </div>
       </div>
-      <div class="dept-dropdown-wrap" id="deptStaffWrap">
-        <button type="button" class="dept-toggle-btn" onclick="toggleDeptDropdown('deptStaffWrap', event)">Staff ▾</button>
-        <div class="dept-dropdown-menu">
-          <button type="button" class="btn-secondary" onclick="switchTab('shift')">My Shift Attendance</button>
-          <button type="button" class="btn-secondary" onclick="window.open('/customer.html', 'POSCustomerDisplay', 'width=940,height=740')">Customer Screen</button>
+      <div class="menu">
+        <button type="button" class="menu-btn" data-menu="staff">Staff ▾</button>
+        <div class="dropdown" id="menu-staff">
+          <button type="button" data-action="open-login">Sign In / Switch User</button>
+          <button type="button" data-action="logout">Sign Out</button>
         </div>
       </div>
-      <div class="dept-dropdown-wrap" id="deptAdminWrap">
-        <button type="button" class="dept-toggle-btn" onclick="toggleDeptDropdown('deptAdminWrap', event)">Admin ▾</button>
-        <div class="dept-dropdown-menu">
-          <button type="button" class="btn-secondary" onclick="openUserRecordsModal()">User Records</button>
-          <button type="button" class="btn-secondary" onclick="openApprovalsModal()">Manage Users &amp; Roles</button>
+      <div class="menu">
+        <button type="button" class="menu-btn" data-menu="admin">Admin ▾</button>
+        <div class="dropdown" id="menu-admin">
+          <button type="button" data-action="toggle-product-form">Add Product</button>
+          <button type="button" data-action="refresh-data">Refresh Catalog & FX</button>
         </div>
       </div>
-    </div>
+    </nav>
+    <div class="session-pill" id="sessionPill">Guest (Not signed in)</div>
   </header>
+
+  <main class="pos-layout">
+    <section class="catalog-panel">
+      <div class="panel-header">
+        <h2>Catalog</h2>
+        <div class="controls">
+          <input id="searchInput" type="search" placeholder="Search SKU or name..." />
+          <select id="currencySelect" aria-label="Display Currency"></select>
+        </div>
+      </div>
+
+      <form id="addProductForm" class="card hidden">
+        <h3>Add Product (Requires Auth + Manager PIN)</h3>
+        <div class="grid-2">
+          <input name="sku" placeholder="SKU (e.g. GRILL-01)" required />
+          <input name="name" placeholder="Item Name" required />
+          <input name="price_usd_cents" type="number" min="0" placeholder="Price (USD cents, e.g. 550)" required />
+          <input name="cost_usd_cents" type="number" min="0" placeholder="Cost (USD cents)" value="0" />
+          <input name="stock_quantity" type="number" min="0" placeholder="Initial Stock" value="20" required />
+          <input name="manager_pin" type="password" placeholder="Manager PIN (default 1234)" required />
+        </div>
+        <button type="submit" class="btn primary">Save Product</button>
+      </form>
+
+      <div id="productGrid" class="product-grid"></div>
+    </section>
+
+    <aside class="cart-panel">
+      <div class="panel-header">
+        <h2>Current Order</h2>
+        <button type="button" id="clearCartBtn" class="btn subtle">Clear</button>
+      </div>
+      <div id="cartItems" class="cart-items"></div>
+      <div class="totals">
+        <div class="row">
+          <span>Subtotal (USD)</span>
+          <strong id="subtotalUsd">$0.00</strong>
+        </div>
+        <div class="row">
+          <span>Converted Total</span>
+          <strong id="convertedTotal">$0.00</strong>
+        </div>
+      </div>
+      <button type="button" id="checkoutBtn" class="btn primary full">Complete Sale</button>
+      <div id="statusMessage" class="status-msg" role="status"></div>
+    </aside>
+  </main>
+
+  <div id="loginModal" class="modal hidden">
+    <div class="modal-card">
+      <h3>Staff Sign In</h3>
+      <form id="loginForm">
+        <label>
+          Username
+          <input name="username" value="owner" required />
+        </label>
+        <label>
+          Password
+          <input name="password" type="password" value="admin123" required />
+        </label>
+        <div class="modal-actions">
+          <button type="button" id="cancelLoginBtn" class="btn subtle">Cancel</button>
+          <button type="submit" class="btn primary">Sign In</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <script>
-    function toggleDeptDropdown(id, e) {
-      if (e) e.stopPropagation();
-      const el = document.getElementById(id);
-      const isOpen = el.classList.contains('open');
-      document.querySelectorAll('.dept-dropdown-wrap').forEach(w => w.classList.remove('open'));
-      if (!isOpen) el.classList.add('open');
+    const channel = 'BroadcastChannel' in window ? new BroadcastChannel('pos_customer_display') : null;
+
+    const state = {
+      token: localStorage.getItem('pos_token') || '',
+      user: JSON.parse(localStorage.getItem('pos_user') || 'null'),
+      currencies: [],
+      currencyCode: localStorage.getItem('pos_currency') || 'USD',
+      products: [],
+      cart: []
+    };
+
+    const el = {
+      sessionPill: document.getElementById('sessionPill'),
+      currencySelect: document.getElementById('currencySelect'),
+      searchInput: document.getElementById('searchInput'),
+      productGrid: document.getElementById('productGrid'),
+      cartItems: document.getElementById('cartItems'),
+      subtotalUsd: document.getElementById('subtotalUsd'),
+      convertedTotal: document.getElementById('convertedTotal'),
+      checkoutBtn: document.getElementById('checkoutBtn'),
+      clearCartBtn: document.getElementById('clearCartBtn'),
+      statusMessage: document.getElementById('statusMessage'),
+      loginModal: document.getElementById('loginModal'),
+      loginForm: document.getElementById('loginForm'),
+      cancelLoginBtn: document.getElementById('cancelLoginBtn'),
+      addProductForm: document.getElementById('addProductForm')
+    };
+
+    function setStatus(msg, isError = false) {
+      el.statusMessage.textContent = msg;
+      el.statusMessage.className = `status-msg ${isError ? 'error' : 'ok'}`;
     }
-    function switchTab(tab) {
-      document.querySelectorAll('.dept-dropdown-wrap').forEach(w => w.classList.remove('open'));
+
+    function getCurrency() {
+      return state.currencies.find(c => c.code === state.currencyCode) || {
+        code: 'USD', symbol: '$', decimals: 2, rate_per_usd_unit: 100, cash_rounding_step: 1
+      };
     }
-    function openUserRecordsModal() {}
-    function openApprovalsModal() {}
+
+    function formatUsd(cents) {
+      return `$${(Number(cents || 0) / 100).toFixed(2)}`;
+    }
+
+    function formatConverted(usdCents) {
+      const cur = getCurrency();
+      const raw = (Number(usdCents || 0) / 100) * (Number(cur.rate_per_usd_unit || 100) / 100);
+      const step = Number(cur.cash_rounding_step || 1);
+      const rounded = cur.decimals === 0 ? Math.round(raw / step) * step : raw;
+      return `${cur.symbol} ${rounded.toLocaleString(undefined, {
+        minimumFractionDigits: cur.decimals,
+        maximumFractionDigits: cur.decimals
+      })}`;
+    }
+
+    function syncCustomerDisplay(lastReceipt = null) {
+      const payload = {
+        updatedAt: Date.now(),
+        currency: getCurrency(),
+        items: state.cart.map(item => ({
+          id: item.product.id,
+          name: item.product.name,
+          quantity: item.quantity,
+          price_usd_cents: item.product.price_usd_cents
+        })),
+        subtotalUsdCents: getSubtotalCents(),
+        lastReceipt
+      };
+      localStorage.setItem('pos_customer_state', JSON.stringify(payload));
+      channel?.postMessage(payload);
+    }
+
+    function getSubtotalCents() {
+      return state.cart.reduce((sum, item) => sum + item.product.price_usd_cents * item.quantity, 0);
+    }
+
+    function renderSession() {
+      el.sessionPill.textContent = state.user
+        ? `${state.user.full_name} (${state.user.role})`
+        : 'Guest (Not signed in)';
+    }
+
+    function renderCurrencies() {
+      el.currencySelect.innerHTML = state.currencies
+        .map(c => `<option value="${c.code}" ${c.code === state.currencyCode ? 'selected' : ''}>${c.code} (${c.symbol})</option>`)
+        .join('');
+    }
+
+    function renderProducts() {
+      const q = el.searchInput.value.trim().toLowerCase();
+      const filtered = state.products.filter(p =>
+        !q || p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q)
+      );
+
+      if (!filtered.length) {
+        el.productGrid.innerHTML = '<div class="empty">No active products yet. Sign in and use Admin ▸ Add Product.</div>';
+        return;
+      }
+
+      el.productGrid.innerHTML = filtered.map(p => `
+        <button type="button" class="product-card" data-id="${p.id}" ${p.stock_quantity <= 0 ? 'disabled' : ''}>
+          <div class="sku">${p.sku}</div>
+          <div class="name">${p.name}</div>
+          <div class="price">${formatConverted(p.price_usd_cents)}</div>
+          <div class="meta">${formatUsd(p.price_usd_cents)} · Stock: ${p.stock_quantity}</div>
+        </button>
+      `).join('');
+
+      el.productGrid.querySelectorAll('.product-card').forEach(btn => {
+        btn.addEventListener('click', () => addToCart(Number(btn.dataset.id)));
+      });
+    }
+
+    function addToCart(productId) {
+      const product = state.products.find(p => p.id === productId);
+      if (!product || product.stock_quantity <= 0) return;
+
+      const existing = state.cart.find(item => item.product.id === productId);
+      if (existing) {
+        if (existing.quantity >= product.stock_quantity) {
+          setStatus(`Max stock reached for ${product.name}.`, true);
+          return;
+        }
+        existing.quantity += 1;
+      } else {
+        state.cart.push({ product, quantity: 1 });
+      }
+      renderCart();
+      syncCustomerDisplay();
+    }
+
+    function renderCart() {
+      if (!state.cart.length) {
+        el.cartItems.innerHTML = '<div class="empty">Cart is empty.</div>';
+      } else {
+        el.cartItems.innerHTML = state.cart.map((item, idx) => `
+          <div class="cart-row">
+            <div>
+              <div class="name">${item.product.name}</div>
+              <div class="meta">${item.quantity} × ${formatConverted(item.product.price_usd_cents)}</div>
+            </div>
+            <button type="button" class="btn subtle" data-remove="${idx}">✕</button>
+          </div>
+        `).join('');
+
+        el.cartItems.querySelectorAll('[data-remove]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            state.cart.splice(Number(btn.dataset.remove), 1);
+            renderCart();
+            syncCustomerDisplay();
+          });
+        });
+      }
+
+      const subtotal = getSubtotalCents();
+      el.subtotalUsd.textContent = formatUsd(subtotal);
+      el.convertedTotal.textContent = formatConverted(subtotal);
+    }
+
+    async function loadCatalogAndFx() {
+      const [fxRes, prodRes] = await Promise.all([
+        fetch('/api/currencies'),
+        fetch('/api/products')
+      ]);
+      const fxData = await fxRes.json();
+      const prodData = await prodRes.json();
+      state.currencies = fxData.currencies || [];
+      if (!state.currencies.some(c => c.code === state.currencyCode) && state.currencies[0]) {
+        state.currencyCode = state.currencies[0].code;
+      }
+      state.products = prodData.products || [];
+      renderCurrencies();
+      renderProducts();
+      renderCart();
+      syncCustomerDisplay();
+    }
+
+    // Menus
+    document.querySelectorAll('.menu-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const target = document.getElementById(`menu-${btn.dataset.menu}`);
+        const isOpen = target.classList.contains('open');
+        document.querySelectorAll('.dropdown').forEach(d => d.classList.remove('open'));
+        if (!isOpen) target.classList.add('open');
+      });
+    });
+    document.addEventListener('click', () => {
+      document.querySelectorAll('.dropdown').forEach(d => d.classList.remove('open'));
+    });
+
+    document.querySelectorAll('.dropdown button').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const action = btn.dataset.action;
+        if (action === 'open-customer') {
+          window.open('/customer.html', 'pos_customer', 'width=900,height=650');
+        } else if (action === 'clear-cart') {
+          state.cart = [];
+          renderCart();
+          syncCustomerDisplay();
+        } else if (action === 'open-login') {
+          el.loginModal.classList.remove('hidden');
+        } else if (action === 'logout') {
+          state.token = '';
+          state.user = null;
+          localStorage.removeItem('pos_token');
+          localStorage.removeItem('pos_user');
+          renderSession();
+          setStatus('Signed out.');
+        } else if (action === 'toggle-product-form') {
+          el.addProductForm.classList.toggle('hidden');
+        } else if (action === 'refresh-data') {
+          await loadCatalogAndFx();
+          setStatus('Catalog and FX rates refreshed.');
+        }
+      });
+    });
+
+    el.currencySelect.addEventListener('change', () => {
+      state.currencyCode = el.currencySelect.value;
+      localStorage.setItem('pos_currency', state.currencyCode);
+      renderProducts();
+      renderCart();
+      syncCustomerDisplay();
+    });
+
+    el.searchInput.addEventListener('input', renderProducts);
+    el.clearCartBtn.addEventListener('click', () => {
+      state.cart = [];
+      renderCart();
+      syncCustomerDisplay();
+    });
+
+    el.cancelLoginBtn.addEventListener('click', () => el.loginModal.classList.add('hidden'));
+
+    el.loginForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const form = new FormData(el.loginForm);
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: form.get('username'),
+          password: form.get('password')
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setStatus(data.error || 'Login failed.', true);
+        return;
+      }
+      state.token = data.token;
+      state.user = data.user;
+      localStorage.setItem('pos_token', state.token);
+      localStorage.setItem('pos_user', JSON.stringify(state.user));
+      el.loginModal.classList.add('hidden');
+      renderSession();
+      setStatus(`Signed in as ${state.user.full_name}.`);
+    });
+
+    el.addProductForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!state.token) {
+        setStatus('Sign in first via Staff ▸ Sign In.', true);
+        return;
+      }
+      const form = new FormData(el.addProductForm);
+      const res = await fetch('/api/products', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${state.token}`
+        },
+        body: JSON.stringify({
+          sku: form.get('sku'),
+          name: form.get('name'),
+          price_usd_cents: Number(form.get('price_usd_cents')),
+          cost_usd_cents: Number(form.get('cost_usd_cents') || 0),
+          stock_quantity: Number(form.get('stock_quantity') || 0),
+          manager_pin: form.get('manager_pin')
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setStatus(data.error || 'Could not add product.', true);
+        return;
+      }
+      el.addProductForm.reset();
+      el.addProductForm.classList.add('hidden');
+      await loadCatalogAndFx();
+      setStatus(`Added ${data.product.name}.`);
+    });
+
+    el.checkoutBtn.addEventListener('click', async () => {
+      if (!state.token) {
+        setStatus('Sign in first via Staff ▸ Sign In.', true);
+        return;
+      }
+      if (!state.cart.length) {
+        setStatus('Add items to the cart before checkout.', true);
+        return;
+      }
+
+      const res = await fetch('/api/sales', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${state.token}`
+        },
+        body: JSON.stringify({
+          currency_code: state.currencyCode,
+          items: state.cart.map(item => ({
+            product_id: item.product.id,
+            quantity: item.quantity
+          }))
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setStatus(data.error || 'Checkout failed.', true);
+        return;
+      }
+
+      const receipt = data.sale;
+      state.cart = [];
+      await loadCatalogAndFx();
+      syncCustomerDisplay(receipt);
+      setStatus(`Sale complete: ${receipt.receipt_number} (${formatUsd(receipt.total_usd_cents)})`);
+    });
+
+    (async () => {
+      renderSession();
+      try {
+        const health = await fetch('/api/health').then(r => r.json());
+        if (health.businessName) {
+          document.querySelector('.brand').textContent = `${health.businessName} · POS`;
+        }
+      } catch (_) {}
+      await loadCatalogAndFx();
+    })();
   </script>
 </body>
 </html>
