@@ -172,13 +172,28 @@
     </div>
   </div>
 
-  <div id="loginModal" class="modal hidden">
+  <div id="loginModal" class="modal login-gate">
     <div class="modal-card">
-      <h3>Staff Sign In</h3>
-      <form id="loginForm">
-        <label>Username <input name="username" value="owner" required /></label>
-        <label>Password <input name="password" type="password" value="admin123" required /></label>
-        <div class="modal-actions"><button type="button" id="cancelLoginBtn" class="btn subtle">Cancel</button><button type="submit" class="btn primary">Sign In</button></div>
+      <div class="modal-head">
+        <div>
+          <h3>☕ Staff Sign In</h3>
+          <div class="muted small">Sign in to open the register, KDS, and BOM inventory.</div>
+        </div>
+        <button type="button" id="cancelLoginBtn" class="btn subtle hidden">✕</button>
+      </div>
+      <form id="loginForm" class="login-form">
+        <label class="field">
+          <span>Username</span>
+          <input name="username" value="owner" autocomplete="username" required />
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input name="password" type="password" value="admin123" autocomplete="current-password" required />
+        </label>
+        <div id="loginError" class="status-msg error"></div>
+        <div class="modal-actions">
+          <button type="submit" class="btn primary full">Sign In</button>
+        </div>
       </form>
     </div>
   </div>
@@ -210,7 +225,7 @@
       receiptsModal: document.getElementById('receiptsModal'), receiptsList: document.getElementById('receiptsList'), closeReceiptsBtn: document.getElementById('closeReceiptsBtn'),
       shiftsModal: document.getElementById('shiftsModal'), shiftPanelContent: document.getElementById('shiftPanelContent'), closeShiftsBtn: document.getElementById('closeShiftsBtn'),
       heldModal: document.getElementById('heldModal'), heldList: document.getElementById('heldList'), closeHeldBtn: document.getElementById('closeHeldBtn'),
-      loginModal: document.getElementById('loginModal'), loginForm: document.getElementById('loginForm'), cancelLoginBtn: document.getElementById('cancelLoginBtn'),
+      loginModal: document.getElementById('loginModal'), loginForm: document.getElementById('loginForm'), loginError: document.getElementById('loginError'), cancelLoginBtn: document.getElementById('cancelLoginBtn'),
       addProductForm: document.getElementById('addProductForm'), modifierModal: document.getElementById('modifierModal'),
       modProductName: document.getElementById('modProductName'), modProductMeta: document.getElementById('modProductMeta'), modifierGroupsContainer: document.getElementById('modifierGroupsContainer'),
       closeModBtn: document.getElementById('closeModBtn'), cancelModBtn: document.getElementById('cancelModBtn'), confirmModBtn: document.getElementById('confirmModBtn')
@@ -250,9 +265,21 @@
       channel?.postMessage(payload);
     }
 
+    function applyLoginGate(forceShow = false) {
+      const required = !state.token;
+      const open = required || forceShow;
+      el.loginModal.classList.toggle('hidden', !open);
+      el.loginModal.classList.toggle('login-gate', required);
+      el.cancelLoginBtn.classList.toggle('hidden', required);
+      if (open) el.loginError.textContent = '';
+    }
+
     function renderSessionAndShift() {
       el.sessionPill.textContent = state.user ? `${state.user.full_name} (${state.user.role})` : 'Guest (Not signed in)';
-      el.shiftPill.textContent = state.openShift ? `Shift: ${state.openShift.shift_code}` : 'Shift: Closed';
+      const shiftLabel = state.openShift && state.openShift.shift_code
+        ? `Shift: ${state.openShift.shift_code}`
+        : state.openShift ? 'Shift: Open' : 'Shift: Closed';
+      el.shiftPill.textContent = shiftLabel;
       el.shiftPill.classList.toggle('open', Boolean(state.openShift));
     }
 
@@ -399,7 +426,7 @@
     }
 
     async function openInventoryModal() {
-      if (!state.token) return setStatus('Sign in first.', true);
+      if (!state.token) return applyLoginGate(false);
       const data = await (await fetch('/api/inventory/overview', { headers: { Authorization: `Bearer ${state.token}` } })).json();
       const ings = data.ingredients || [], lowStock = data.lowStock || [], batches = data.batches || [], waste = data.waste || [], wasteByReason = data.wasteByReason || [];
       const allOpts = state.modifierGroups.flatMap(g => g.options);
@@ -498,7 +525,7 @@
     }
 
     async function saveHeldOrder(kind) {
-      if (!state.token) return setStatus('Sign in first.', true);
+      if (!state.token) return applyLoginGate(false);
       if (!state.cart.length) return setStatus('Cart is empty.', true);
       const res = await fetch('/api/orders/held', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ id: kind === 'TAB' ? state.activeHeldId : null, label: el.holdLabelInput.value.trim() || state.activeHeldLabel, kind, order_type: state.orderType, table_label: state.tableLabel, currency_code: state.currencyCode, reusable_cup: state.reusableCup, items: state.cart.map(l => ({ product_id: l.product.id, quantity: l.quantity, modifier_option_ids: l.modifiers.map(m => m.id) })) }) });
       const data = await res.json();
@@ -507,7 +534,7 @@
     }
 
     async function openHeldModal() {
-      if (!state.token) return setStatus('Sign in first.', true);
+      if (!state.token) return applyLoginGate(false);
       const orders = (await (await fetch('/api/orders/held', { headers: { Authorization: `Bearer ${state.token}` } })).json()).orders || [];
       const allOpts = state.modifierGroups.flatMap(g => g.options);
       el.heldList.innerHTML = orders.length ? orders.map(o => `<div class="held-card"><div><strong>${o.label}</strong> <span class="station-tag">${o.kind}</span><div class="muted small">${o.order_type}${o.table_label ? ` · ${o.table_label}` : ''}</div></div><div class="row-actions"><button type="button" class="btn primary" data-resume="${o.id}">Resume</button><button type="button" class="btn subtle" data-delete="${o.id}">Delete</button></div></div>`).join('') : '<div class="empty">No held orders or open tabs.</div>';
@@ -530,7 +557,7 @@
     }
 
     async function openReceiptsModal() {
-      if (!state.token) return setStatus('Sign in first.', true);
+      if (!state.token) return applyLoginGate(false);
       const data = await (await fetch('/api/receipts', { headers: { Authorization: `Bearer ${state.token}` } })).json();
       const receipts = data.receipts || [], reasons = data.voidReasonCodes || ['CUSTOMER_CHANGED_MIND', 'OTHER'];
       el.receiptsList.innerHTML = receipts.length ? receipts.map(r => `<div class="held-card"><div><strong>${r.receipt_number}</strong> <span class="status-badge ${r.status.toLowerCase()}">${r.status}</span> <span class="status-badge ${r.payment_status === 'PAID' ? 'completed' : 'voided'}">${r.payment_status || 'PAID'}</span><div class="muted small">${formatUsd(r.total_usd_cents)} · Tip ${formatUsd(r.tip_usd_cents || 0)}</div></div><div class="row-actions">${r.payment_status === 'PENDING_VERIFICATION' && r.status === 'COMPLETED' ? `<button type="button" class="btn warm" data-verify="${r.id}">Verify</button>` : ''}<a class="btn subtle" href="/receipt.html?r=${encodeURIComponent(r.receipt_number)}" target="_blank">Print</a>${r.status === 'COMPLETED' ? `<button type="button" class="btn danger" data-void="${r.id}">Void</button>` : ''}</div></div>`).join('') : '<div class="empty">No receipts recorded yet.</div>';
@@ -548,7 +575,7 @@
     }
 
     async function openShiftsModal() {
-      if (!state.token) return setStatus('Sign in first.', true);
+      if (!state.token) return applyLoginGate(false);
       const data = await (await fetch('/api/shifts', { headers: { Authorization: `Bearer ${state.token}` } })).json();
       const current = data.current, history = data.shifts || [];
       let html = !current
@@ -575,11 +602,11 @@
       state.currencies = fxData.currencies || [];
       if (!state.currencies.some(c => c.code === state.currencyCode) && state.currencies[0]) state.currencyCode = state.currencies[0].code;
       state.products = prodData.products || []; state.modifierGroups = modData.groups || []; state.upsells = modData.upsells || [];
-      renderSessionAndShift(); renderCurrencies(); renderProducts(); renderCart(); syncCustomerDisplay();
+      renderSessionAndShift(); renderCurrencies(); renderProducts(); renderCart(); syncCustomerDisplay(); applyLoginGate(false);
     }
 
     el.openPaymentBtn.addEventListener('click', () => {
-      if (!state.token) return setStatus('Sign in first.', true);
+      if (!state.token) return applyLoginGate(false);
       if (!state.cart.length) return setStatus('Add items first.', true);
       state.tenders = [{ method: 'CASH', amount_usd_cents: Math.max(1, getTotalCents()), reference_code: '', verified: true }];
       renderTenderRows(); el.paymentModal.classList.remove('hidden');
@@ -618,24 +645,25 @@
       else if (a === 'open-customer') window.open('/customer.html', 'pos_customer', 'width=960,height=680');
       else if (a === 'open-kds') window.open('/kds.html', 'pos_kds', 'width=1200,height=780');
       else if (a === 'clear-cart') resetOrderState();
-      else if (a === 'open-login') el.loginModal.classList.remove('hidden');
-      else if (a === 'logout') { state.token = ''; state.user = null; localStorage.removeItem('pos_token'); localStorage.removeItem('pos_user'); renderSessionAndShift(); setStatus('Signed out.'); }
+      else if (a === 'open-login') applyLoginGate(true);
+      else if (a === 'logout') { state.token = ''; state.user = null; localStorage.removeItem('pos_token'); localStorage.removeItem('pos_user'); renderSessionAndShift(); applyLoginGate(false); setStatus('Signed out.'); }
       else if (a === 'toggle-product-form') el.addProductForm.classList.toggle('hidden');
       else if (a === 'refresh-data') { await loadAllData(); setStatus('Refreshed.'); }
     }));
     el.closeModBtn.addEventListener('click', closeModifierModal); el.cancelModBtn.addEventListener('click', closeModifierModal);
     el.confirmModBtn.addEventListener('click', () => { if (state.activeProduct) { addConfiguredItemToCart(state.activeProduct, [...state.selectedModIds]); closeModifierModal(); } });
     el.currencySelect.addEventListener('change', () => { state.currencyCode = el.currencySelect.value; localStorage.setItem('pos_currency', state.currencyCode); renderProducts(); renderCart(); syncCustomerDisplay(); });
-    el.searchInput.addEventListener('input', renderProducts); el.clearCartBtn.addEventListener('click', resetOrderState); el.cancelLoginBtn.addEventListener('click', () => el.loginModal.classList.add('hidden'));
+    el.searchInput.addEventListener('input', renderProducts); el.clearCartBtn.addEventListener('click', resetOrderState);
+    el.cancelLoginBtn.addEventListener('click', () => { if (state.token) el.loginModal.classList.add('hidden'); });
     el.loginForm.addEventListener('submit', async (e) => {
-      e.preventDefault(); const fd = new FormData(el.loginForm);
+      e.preventDefault(); el.loginError.textContent = ''; const fd = new FormData(el.loginForm);
       const res = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: fd.get('username'), password: fd.get('password') }) });
-      const data = await res.json(); if (!res.ok) return setStatus(data.error || 'Login failed.', true);
+      const data = await res.json(); if (!res.ok) { el.loginError.textContent = data.error || 'Login failed.'; return; }
       state.token = data.token; state.user = data.user; localStorage.setItem('pos_token', state.token); localStorage.setItem('pos_user', JSON.stringify(state.user));
-      el.loginModal.classList.add('hidden'); renderSessionAndShift(); setStatus(`Signed in as ${state.user.full_name}.`);
+      renderSessionAndShift(); applyLoginGate(false); setStatus(`Signed in as ${state.user.full_name}.`);
     });
     el.addProductForm.addEventListener('submit', async (e) => {
-      e.preventDefault(); if (!state.token) return setStatus('Sign in first.', true); const fd = new FormData(el.addProductForm);
+      e.preventDefault(); if (!state.token) return applyLoginGate(false); const fd = new FormData(el.addProductForm);
       const res = await fetch('/api/products', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ sku: fd.get('sku'), name: fd.get('name'), price_usd_cents: Number(fd.get('price_usd_cents')), cost_usd_cents: Number(fd.get('cost_usd_cents') || 0), stock_quantity: Number(fd.get('stock_quantity') || 0), station: fd.get('station'), is_pinned: fd.get('is_pinned') === 'on', manager_pin: fd.get('manager_pin') }) });
       const data = await res.json(); if (!res.ok) return setStatus(data.error || 'Could not add product.', true);
       el.addProductForm.reset(); el.addProductForm.classList.add('hidden'); await loadAllData(); setStatus(`Added ${data.product.name}.`);

@@ -622,6 +622,11 @@ select {
   z-index: 50;
 }
 
+.modal.login-gate {
+  background: radial-gradient(circle at top, #f7ede2 0%, #ead8cb 100%);
+  z-index: 80;
+}
+
 .modal-card {
   width: 100%;
   max-width: 440px;
@@ -630,14 +635,33 @@ select {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 18px;
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: 0 20px 44px rgba(70, 55, 48, 0.16);
+}
+
+.modal-card.modal-wide {
+  max-width: 780px;
+}
+
+.login-form {
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
-.modal-card.modal-wide {
-  max-width: 780px;
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.field input {
+  width: 100%;
 }
 
 .modal-head {
@@ -651,6 +675,7 @@ select {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+  margin-top: 4px;
 }
 
 @media (max-width: 960px) {
