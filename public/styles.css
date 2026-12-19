@@ -33,6 +33,14 @@ body {
   display: none !important;
 }
 
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 0.82rem;
+}
+
 /* Top Bar & Dropdowns */
 .topbar {
   position: sticky;
@@ -50,7 +58,6 @@ body {
 .brand {
   font-size: 1.2rem;
   font-weight: 700;
-  letter-spacing: 0.2px;
   white-space: nowrap;
 }
 
@@ -83,7 +90,7 @@ body {
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  min-width: 210px;
+  min-width: 230px;
   background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border);
@@ -126,7 +133,7 @@ body {
 /* Main POS Layout */
 .pos-layout {
   display: grid;
-  grid-template-columns: 1fr 360px;
+  grid-template-columns: 1fr 390px;
   gap: 18px;
   padding: 18px 20px;
   max-width: 1440px;
@@ -174,10 +181,33 @@ select {
   color: var(--text);
 }
 
-input:focus,
-select:focus {
-  outline: 2px solid var(--primary);
-  outline-offset: 1px;
+/* Order Type Segmented */
+.order-type-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.segmented {
+  display: inline-flex;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 3px;
+}
+
+.seg-btn {
+  border: none;
+  background: transparent;
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.seg-btn.active {
+  background: var(--topbar-bg);
+  color: #fff;
 }
 
 /* Forms & Cards */
@@ -204,7 +234,7 @@ select:focus {
 
 .product-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
   gap: 12px;
 }
 
@@ -218,23 +248,32 @@ select:focus {
   flex-direction: column;
   gap: 6px;
   cursor: pointer;
-  transition: border-color 0.15s, transform 0.15s;
 }
 
 .product-card:hover:not(:disabled) {
   border-color: var(--primary);
-  transform: translateY(-1px);
 }
 
-.product-card:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
+.card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
 }
 
-.product-card .sku {
+.sku {
   font-size: 0.75rem;
   color: var(--muted);
   font-weight: 600;
+}
+
+.station-tag {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #0f172a;
 }
 
 .product-card .name {
@@ -253,19 +292,19 @@ select:focus {
   color: var(--muted);
 }
 
-/* Cart */
+/* Cart & Upsells */
 .cart-items {
   flex: 1;
   display: flex;
   flex-direction: column;
   gap: 8px;
   overflow-y: auto;
-  max-height: 55vh;
+  max-height: 40vh;
 }
 
 .cart-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
   padding: 10px;
@@ -279,9 +318,59 @@ select:focus {
   font-size: 0.95rem;
 }
 
+.mods {
+  font-size: 0.78rem;
+  color: var(--primary);
+  margin-top: 2px;
+}
+
 .cart-row .meta {
   font-size: 0.84rem;
   color: var(--muted);
+  margin-top: 2px;
+}
+
+.upsell-strip {
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.upsell-title {
+  font-size: 0.8rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.upsell-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.upsell-chip {
+  border: 1px solid var(--primary);
+  background: #f0fdfa;
+  color: var(--primary-hover);
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cup-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .totals {
@@ -303,7 +392,7 @@ select:focus {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 9px 14px;
-  font-size: 0.95rem;
+  font-size: 0.92rem;
   font-weight: 600;
   cursor: pointer;
 }
@@ -329,9 +418,8 @@ select:focus {
 
 .status-msg {
   min-height: 20px;
-  font-size: 0.88rem;
+  font-size: 0.86rem;
   border-radius: 7px;
-  padding: 0;
 }
 
 .status-msg.ok {
@@ -353,7 +441,7 @@ select:focus {
   font-size: 0.94rem;
 }
 
-/* Login Modal */
+/* Modals & Modifier Chips */
 .modal {
   position: fixed;
   inset: 0;
@@ -374,8 +462,57 @@ select:focus {
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.25);
 }
 
-.modal-card h3 {
-  margin: 0 0 14px;
+.modal-wide {
+  max-width: 660px;
+  max-height: 88vh;
+  overflow-y: auto;
+}
+
+.modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 14px;
+}
+
+.modal-head h3 {
+  margin: 0;
+}
+
+.mod-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mod-group-title {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.chip {
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chip.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
 }
 
 .modal-card form {
@@ -396,7 +533,7 @@ select:focus {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  margin-top: 4px;
+  margin-top: 14px;
 }
 
 /* Customer Display */
@@ -425,6 +562,11 @@ select:focus {
   font-weight: 700;
 }
 
+.customer-badges {
+  display: flex;
+  gap: 10px;
+}
+
 .badge {
   font-size: 1rem;
   padding: 6px 14px;
@@ -447,22 +589,27 @@ select:focus {
   padding: 24px;
 }
 
-.customer-items-card h2 {
-  margin: 0 0 16px;
-}
-
 .customer-items {
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
+.customer-row-block {
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
 .customer-row {
   display: flex;
   justify-content: space-between;
   font-size: 1.25rem;
-  padding-bottom: 10px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.customer-mods {
+  font-size: 0.95rem;
+  color: #5eead4;
+  margin-top: 3px;
 }
 
 .customer-totals-card {
@@ -471,13 +618,6 @@ select:focus {
   justify-content: center;
   align-items: flex-start;
   gap: 10px;
-}
-
-.customer-totals-card .label {
-  color: #cbd5e1;
-  font-size: 1.1rem;
-  text-transform: uppercase;
-  letter-spacing: 1px;
 }
 
 .big-total {
@@ -498,6 +638,73 @@ select:focus {
   background: rgba(21, 128, 61, 0.35);
   border: 1px solid rgba(134, 239, 172, 0.45);
   font-weight: 600;
+}
+
+/* KDS */
+.kds-main {
+  padding: 18px 20px;
+  max-width: 1440px;
+  margin: 0 auto;
+}
+
+.kds-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 14px;
+}
+
+.ticket-card {
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ticket-card.status-preparing {
+  border-color: #d97706;
+}
+
+.ticket-card.status-ready {
+  border-color: #15803d;
+}
+
+.ticket-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.ticket-meta {
+  font-size: 0.84rem;
+  color: var(--muted);
+}
+
+.ticket-items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ticket-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+@media print {
+  .topbar,
+  .no-print {
+    display: none !important;
+  }
+  .ticket-card {
+    break-inside: avoid;
+  }
 }
 
 @media (max-width: 900px) {

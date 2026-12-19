@@ -10,7 +10,10 @@
   <div class="customer-shell">
     <header class="customer-header">
       <div id="shopTitle">Welcome</div>
-      <div id="currencyBadge" class="badge">USD</div>
+      <div class="customer-badges">
+        <span id="orderTypeBadge" class="badge">TAKEAWAY</span>
+        <span id="currencyBadge" class="badge">USD</span>
+      </div>
     </header>
 
     <main class="customer-main">
@@ -25,6 +28,7 @@
         <div class="label">Total Due</div>
         <div id="customerConvertedTotal" class="big-total">$ 0.00</div>
         <div id="customerUsdTotal" class="sub-total">USD $0.00</div>
+        <div id="discountLine" class="sub-total hidden"></div>
         <div id="receiptBanner" class="receipt-banner hidden"></div>
       </aside>
     </main>
@@ -35,10 +39,12 @@
 
     const el = {
       shopTitle: document.getElementById('shopTitle'),
+      orderTypeBadge: document.getElementById('orderTypeBadge'),
       currencyBadge: document.getElementById('currencyBadge'),
       customerItems: document.getElementById('customerItems'),
       customerConvertedTotal: document.getElementById('customerConvertedTotal'),
       customerUsdTotal: document.getElementById('customerUsdTotal'),
+      discountLine: document.getElementById('discountLine'),
       receiptBanner: document.getElementById('receiptBanner')
     };
 
@@ -58,21 +64,42 @@
       const cur = payload.currency || { code: 'USD' };
       el.currencyBadge.textContent = cur.code;
 
+      const orderType = payload.orderType === 'DINE_IN'
+        ? `DINE-IN${payload.tableLabel ? ` · ${payload.tableLabel}` : ''}`
+        : 'TAKEAWAY';
+      el.orderTypeBadge.textContent = orderType;
+
       const items = payload.items || [];
       if (!items.length) {
         el.customerItems.innerHTML = '<div class="empty">Ready for your order.</div>';
       } else {
         el.customerItems.innerHTML = items.map(item => `
-          <div class="customer-row">
-            <span>${item.quantity} × ${item.name}</span>
-            <strong>${formatConverted(item.price_usd_cents * item.quantity, cur)}</strong>
+          <div class="customer-row-block">
+            <div class="customer-row">
+              <span>${item.quantity} × ${item.name}</span>
+              <strong>${formatConverted((item.unit_usd_cents || 0) * item.quantity, cur)}</strong>
+            </div>
+            ${item.modifiers && item.modifiers.length
+              ? `<div class="customer-mods">${item.modifiers.join(' · ')}</div>`
+              : ''}
           </div>
         `).join('');
       }
 
-      const subtotal = Number(payload.subtotalUsdCents || 0);
-      el.customerConvertedTotal.textContent = formatConverted(subtotal, cur);
-      el.customerUsdTotal.textContent = `USD $${(subtotal / 100).toFixed(2)}`;
+      const totalCents = payload.totalUsdCents !== undefined
+        ? Number(payload.totalUsdCents)
+        : Number(payload.subtotalUsdCents || 0);
+      const discountCents = Number(payload.discountUsdCents || 0);
+
+      el.customerConvertedTotal.textContent = formatConverted(totalCents, cur);
+      el.customerUsdTotal.textContent = `USD $${(totalCents / 100).toFixed(2)}`;
+
+      if (discountCents > 0) {
+        el.discountLine.textContent = `Reusable Cup Discount: -$${(discountCents / 100).toFixed(2)}`;
+        el.discountLine.classList.remove('hidden');
+      } else {
+        el.discountLine.classList.add('hidden');
+      }
 
       if (payload.lastReceipt && !items.length) {
         el.receiptBanner.textContent = `Thank you! Receipt ${payload.lastReceipt.receipt_number}`;

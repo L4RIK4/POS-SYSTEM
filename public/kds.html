@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Barista KDS — Multi-Currency POS</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="kds-body">
+  <header class="topbar">
+    <div class="brand">Barista KDS</div>
+    <div class="controls">
+      <select id="stationSelect" aria-label="Station Filter">
+        <option value="">All Stations</option>
+        <option value="ESPRESSO">Espresso Bar</option>
+        <option value="COLD_BAR">Cold Bar</option>
+        <option value="BAKERY">Bakery</option>
+      </select>
+      <button type="button" id="refreshKdsBtn" class="btn subtle">Refresh</button>
+      <button type="button" id="printKdsBtn" class="btn primary">Print Tickets</button>
+    </div>
+    <div class="session-pill" id="kdsStatus">Polling every 3s</div>
+  </header>
+
+  <main class="kds-main">
+    <div id="ticketGrid" class="kds-grid"></div>
+  </main>
+
+  <script>
+    const token = localStorage.getItem('pos_token') || '';
+    const el = {
+      stationSelect: document.getElementById('stationSelect'),
+      refreshKdsBtn: document.getElementById('refreshKdsBtn'),
+      printKdsBtn: document.getElementById('printKdsBtn'),
+      ticketGrid: document.getElementById('ticketGrid'),
+      kdsStatus: document.getElementById('kdsStatus')
+    };
+
+    async function loadTickets() {
+      if (!token) {
+        el.ticketGrid.innerHTML = '<div class="empty">Sign in on the main POS register first to view KDS tickets.</div>';
+        return;
+      }
+      const station = el.stationSelect.value;
+      const url = station ? `/api/kds/tickets?station=${encodeURIComponent(station)}` : '/api/kds/tickets';
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      const data = await res.json();
+      if (!res.ok) {
+        el.ticketGrid.innerHTML = `<div class="empty">${data.error || 'Failed to load tickets.'}</div>`;
+        return;
+      }
+
+      const tickets = data.tickets || [];
+      if (!tickets.length) {
+        el.ticketGrid.innerHTML = '<div class="empty">No active tickets in queue.</div>';
+        return;
+      }
+
+      el.ticketGrid.innerHTML = tickets.map(t => `
+        <article class="ticket-card status-${t.status.toLowerCase()}">
+          <div class="ticket-top">
+            <strong>${t.ticket_number}</strong>
+            <span class="station-tag">${t.station}</span>
+          </div>
+          <div class="ticket-meta">
+            ${t.order_type === 'DINE_IN' ? `Dine-In${t.table_label ? ` · ${t.table_label}` : ''}` : 'Takeaway'} · ${t.status}
+          </div>
+          <ul class="ticket-items">
+            ${(t.items || []).map(item => `
+              <li>
+                <div><strong>${item.quantity} × ${item.name}</strong></div>
+                ${item.modifiers && item.modifiers.length ? `<div class="mods">${item.modifiers.join(', ')}</div>` : ''}
+              </li>
+            `).join('')}
+          </ul>
+          <div class="ticket-actions no-print">
+            ${t.status === 'QUEUED' ? `<button type="button" class="btn primary" data-id="${t.id}" data-status="PREPARING">Start</button>` : ''}
+            ${t.status === 'PREPARING' ? `<button type="button" class="btn primary" data-id="${t.id}" data-status="READY">Ready</button>` : ''}
+            <button type="button" class="btn subtle" data-id="${t.id}" data-status="SERVED">Bump / Served</button>
+          </div>
+        </article>
+      `).join('');
+
+      el.ticketGrid.querySelectorAll('[data-status]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          await fetch(`/api/kds/tickets/${btn.dataset.id}/status`, {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({ status: btn.dataset.status })
+          });
+          loadTickets();
+        });
+      });
+    }
+
+    el.stationSelect.addEventListener('change', loadTickets);
+    el.refreshKdsBtn.addEventListener('click', loadTickets);
+    el.printKdsBtn.addEventListener('click', () => window.print());
+
+    loadTickets();
+    setInterval(loadTickets, 3000);
+  </script>
+</body>
+</html>

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Multi-Currency POS</title>
+  <title>Multi-Currency Coffee POS</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -15,6 +15,7 @@
         <div class="dropdown" id="menu-sales">
           <button type="button" data-action="view-register">Register</button>
           <button type="button" data-action="open-customer">Open Customer Display</button>
+          <button type="button" data-action="open-kds">Open Barista KDS</button>
           <button type="button" data-action="clear-cart">Clear Cart</button>
         </div>
       </div>
@@ -29,7 +30,7 @@
         <button type="button" class="menu-btn" data-menu="admin">Admin ▾</button>
         <div class="dropdown" id="menu-admin">
           <button type="button" data-action="toggle-product-form">Add Product</button>
-          <button type="button" data-action="refresh-data">Refresh Catalog & FX</button>
+          <button type="button" data-action="refresh-data">Refresh Catalog, FX & Modifiers</button>
         </div>
       </div>
     </nav>
@@ -47,16 +48,22 @@
       </div>
 
       <form id="addProductForm" class="card hidden">
-        <h3>Add Product (Requires Auth + Manager PIN)</h3>
+        <h3>Add Menu Item (Requires Auth + Manager PIN)</h3>
         <div class="grid-2">
-          <input name="sku" placeholder="SKU (e.g. GRILL-01)" required />
-          <input name="name" placeholder="Item Name" required />
-          <input name="price_usd_cents" type="number" min="0" placeholder="Price (USD cents, e.g. 550)" required />
+          <input name="sku" placeholder="SKU (e.g. LAT-01)" required />
+          <input name="name" placeholder="Item Name (e.g. Spanish Latte)" required />
+          <input name="price_usd_cents" type="number" min="0" placeholder="Base Price (USD cents, e.g. 350)" required />
           <input name="cost_usd_cents" type="number" min="0" placeholder="Cost (USD cents)" value="0" />
-          <input name="stock_quantity" type="number" min="0" placeholder="Initial Stock" value="20" required />
+          <input name="stock_quantity" type="number" min="0" placeholder="Initial Stock" value="30" required />
+          <select name="station" aria-label="Default Station">
+            <option value="ESPRESSO">Station: Espresso Bar</option>
+            <option value="COLD_BAR">Station: Cold Bar</option>
+            <option value="BAKERY">Station: Bakery</option>
+            <option value="NONE">Station: None</option>
+          </select>
           <input name="manager_pin" type="password" placeholder="Manager PIN (default 1234)" required />
         </div>
-        <button type="submit" class="btn primary">Save Product</button>
+        <button type="submit" class="btn primary">Save Menu Item</button>
       </form>
 
       <div id="productGrid" class="product-grid"></div>
@@ -67,22 +74,69 @@
         <h2>Current Order</h2>
         <button type="button" id="clearCartBtn" class="btn subtle">Clear</button>
       </div>
+
+      <div class="order-type-bar">
+        <div class="segmented" role="group" aria-label="Order Type">
+          <button type="button" class="seg-btn active" data-order-type="TAKEAWAY">Takeaway</button>
+          <button type="button" class="seg-btn" data-order-type="DINE_IN">Dine-In</button>
+        </div>
+        <input id="tableLabelInput" type="text" class="hidden" placeholder="Table # (e.g. T4)" />
+      </div>
+
       <div id="cartItems" class="cart-items"></div>
+
+      <div class="upsell-strip">
+        <div class="upsell-title">Quick Upsells & Discounts</div>
+        <div id="upsellButtons" class="upsell-buttons"></div>
+        <label class="cup-toggle">
+          <input type="checkbox" id="reusableCupCheckbox" />
+          <span>Reusable cup discount (-$0.25)</span>
+        </label>
+      </div>
+
       <div class="totals">
         <div class="row">
           <span>Subtotal (USD)</span>
           <strong id="subtotalUsd">$0.00</strong>
         </div>
         <div class="row">
+          <span>Discount</span>
+          <strong id="discountUsd">-$0.00</strong>
+        </div>
+        <div class="row">
+          <span>Total (USD)</span>
+          <strong id="totalUsd">$0.00</strong>
+        </div>
+        <div class="row">
           <span>Converted Total</span>
           <strong id="convertedTotal">$0.00</strong>
         </div>
       </div>
-      <button type="button" id="checkoutBtn" class="btn primary full">Complete Sale</button>
+
+      <button type="button" id="checkoutBtn" class="btn primary full">Complete Sale & Route KDS</button>
       <div id="statusMessage" class="status-msg" role="status"></div>
     </aside>
   </main>
 
+  <!-- Modifier Modal -->
+  <div id="modifierModal" class="modal hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <div>
+          <h3 id="modProductName">Customize Item</h3>
+          <div id="modProductMeta" class="muted"></div>
+        </div>
+        <button type="button" id="closeModBtn" class="btn subtle">✕</button>
+      </div>
+      <div id="modifierGroupsContainer" class="mod-groups"></div>
+      <div class="modal-actions">
+        <button type="button" id="cancelModBtn" class="btn subtle">Cancel</button>
+        <button type="button" id="confirmModBtn" class="btn primary">Add to Order</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Login Modal -->
   <div id="loginModal" class="modal hidden">
     <div class="modal-card">
       <h3>Staff Sign In</h3>
@@ -112,7 +166,14 @@
       currencies: [],
       currencyCode: localStorage.getItem('pos_currency') || 'USD',
       products: [],
-      cart: []
+      modifierGroups: [],
+      upsells: [],
+      cart: [],
+      orderType: 'TAKEAWAY',
+      tableLabel: '',
+      reusableCup: false,
+      activeProduct: null,
+      selectedModIds: new Set()
     };
 
     const el = {
@@ -121,7 +182,12 @@
       searchInput: document.getElementById('searchInput'),
       productGrid: document.getElementById('productGrid'),
       cartItems: document.getElementById('cartItems'),
+      tableLabelInput: document.getElementById('tableLabelInput'),
+      upsellButtons: document.getElementById('upsellButtons'),
+      reusableCupCheckbox: document.getElementById('reusableCupCheckbox'),
       subtotalUsd: document.getElementById('subtotalUsd'),
+      discountUsd: document.getElementById('discountUsd'),
+      totalUsd: document.getElementById('totalUsd'),
       convertedTotal: document.getElementById('convertedTotal'),
       checkoutBtn: document.getElementById('checkoutBtn'),
       clearCartBtn: document.getElementById('clearCartBtn'),
@@ -129,7 +195,14 @@
       loginModal: document.getElementById('loginModal'),
       loginForm: document.getElementById('loginForm'),
       cancelLoginBtn: document.getElementById('cancelLoginBtn'),
-      addProductForm: document.getElementById('addProductForm')
+      addProductForm: document.getElementById('addProductForm'),
+      modifierModal: document.getElementById('modifierModal'),
+      modProductName: document.getElementById('modProductName'),
+      modProductMeta: document.getElementById('modProductMeta'),
+      modifierGroupsContainer: document.getElementById('modifierGroupsContainer'),
+      closeModBtn: document.getElementById('closeModBtn'),
+      cancelModBtn: document.getElementById('cancelModBtn'),
+      confirmModBtn: document.getElementById('confirmModBtn')
     };
 
     function setStatus(msg, isError = false) {
@@ -158,25 +231,45 @@
       })}`;
     }
 
+    function getLineUnitCents(line) {
+      return Number(line.product.price_usd_cents || 0) + Number(line.modDeltaPerUnit || 0);
+    }
+
+    function getSubtotalCents() {
+      return state.cart.reduce((sum, line) => sum + getLineUnitCents(line) * line.quantity, 0);
+    }
+
+    function getCupDiscountCents() {
+      if (!state.reusableCup) return 0;
+      const rule = state.upsells.find(u => u.rule_type === 'REUSABLE_CUP');
+      const discount = rule ? Math.abs(Number(rule.discount_usd_cents || 25)) : 25;
+      return Math.min(getSubtotalCents(), discount);
+    }
+
+    function getTotalCents() {
+      return Math.max(0, getSubtotalCents() - getCupDiscountCents());
+    }
+
     function syncCustomerDisplay(lastReceipt = null) {
       const payload = {
         updatedAt: Date.now(),
         currency: getCurrency(),
-        items: state.cart.map(item => ({
-          id: item.product.id,
-          name: item.product.name,
-          quantity: item.quantity,
-          price_usd_cents: item.product.price_usd_cents
-        })),
+        orderType: state.orderType,
+        tableLabel: state.tableLabel,
+        discountUsdCents: getCupDiscountCents(),
         subtotalUsdCents: getSubtotalCents(),
+        totalUsdCents: getTotalCents(),
+        items: state.cart.map(line => ({
+          id: line.product.id,
+          name: line.product.name,
+          quantity: line.quantity,
+          unit_usd_cents: getLineUnitCents(line),
+          modifiers: line.modifiers.map(m => m.name)
+        })),
         lastReceipt
       };
       localStorage.setItem('pos_customer_state', JSON.stringify(payload));
       channel?.postMessage(payload);
-    }
-
-    function getSubtotalCents() {
-      return state.cart.reduce((sum, item) => sum + item.product.price_usd_cents * item.quantity, 0);
     }
 
     function renderSession() {
@@ -198,13 +291,16 @@
       );
 
       if (!filtered.length) {
-        el.productGrid.innerHTML = '<div class="empty">No active products yet. Sign in and use Admin ▸ Add Product.</div>';
+        el.productGrid.innerHTML = '<div class="empty">No active menu items yet. Sign in and use Admin ▸ Add Product.</div>';
         return;
       }
 
       el.productGrid.innerHTML = filtered.map(p => `
         <button type="button" class="product-card" data-id="${p.id}" ${p.stock_quantity <= 0 ? 'disabled' : ''}>
-          <div class="sku">${p.sku}</div>
+          <div class="card-top">
+            <span class="sku">${p.sku}</span>
+            <span class="station-tag">${p.station || 'ESPRESSO'}</span>
+          </div>
           <div class="name">${p.name}</div>
           <div class="price">${formatConverted(p.price_usd_cents)}</div>
           <div class="meta">${formatUsd(p.price_usd_cents)} · Stock: ${p.stock_quantity}</div>
@@ -212,15 +308,91 @@
       `).join('');
 
       el.productGrid.querySelectorAll('.product-card').forEach(btn => {
-        btn.addEventListener('click', () => addToCart(Number(btn.dataset.id)));
+        btn.addEventListener('click', () => openModifierModal(Number(btn.dataset.id)));
       });
     }
 
-    function addToCart(productId) {
+    function openModifierModal(productId) {
       const product = state.products.find(p => p.id === productId);
       if (!product || product.stock_quantity <= 0) return;
 
-      const existing = state.cart.find(item => item.product.id === productId);
+      state.activeProduct = product;
+      state.selectedModIds = new Set();
+
+      for (const group of state.modifierGroups) {
+        if (group.selection_type === 'SINGLE') {
+          const def = group.options.find(o => o.is_default) || group.options[0];
+          if (def) state.selectedModIds.add(def.id);
+        }
+      }
+
+      el.modProductName.textContent = product.name;
+      el.modProductMeta.textContent = `Base ${formatUsd(product.price_usd_cents)} · Station: ${product.station}`;
+
+      el.modifierGroupsContainer.innerHTML = state.modifierGroups.map(group => `
+        <div class="mod-group">
+          <div class="mod-group-title">
+            <span>${group.name}</span>
+            <small>${group.is_required ? 'Required' : 'Optional'} · ${group.selection_type === 'SINGLE' ? 'Pick 1' : 'Multi'}</small>
+          </div>
+          <div class="chip-row">
+            ${group.options.map(opt => {
+              const active = state.selectedModIds.has(opt.id);
+              const deltaText = opt.price_delta_usd_cents > 0 ? ` (+${formatUsd(opt.price_delta_usd_cents)})` : '';
+              return `
+                <button
+                  type="button"
+                  class="chip ${active ? 'active' : ''}"
+                  data-group-id="${group.id}"
+                  data-selection="${group.selection_type}"
+                  data-opt-id="${opt.id}"
+                >${opt.name}${deltaText}</button>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `).join('');
+
+      el.modifierGroupsContainer.querySelectorAll('.chip').forEach(chip => {
+        chip.addEventListener('click', () => {
+          const groupId = Number(chip.dataset.groupId);
+          const optId = Number(chip.dataset.optId);
+          const type = chip.dataset.selection;
+          const group = state.modifierGroups.find(g => g.id === groupId);
+
+          if (type === 'SINGLE') {
+            if (group) {
+              for (const o of group.options) state.selectedModIds.delete(o.id);
+            }
+            state.selectedModIds.add(optId);
+          } else {
+            if (state.selectedModIds.has(optId)) state.selectedModIds.delete(optId);
+            else state.selectedModIds.add(optId);
+          }
+
+          el.modifierGroupsContainer.querySelectorAll(`.chip[data-group-id="${groupId}"]`).forEach(c => {
+            c.classList.toggle('active', state.selectedModIds.has(Number(c.dataset.optId)));
+          });
+        });
+      });
+
+      el.modifierModal.classList.remove('hidden');
+    }
+
+    function closeModifierModal() {
+      el.modifierModal.classList.add('hidden');
+      state.activeProduct = null;
+      state.selectedModIds.clear();
+    }
+
+    function addConfiguredItemToCart(product, modIds) {
+      const allOpts = state.modifierGroups.flatMap(g => g.options);
+      const selectedMods = allOpts.filter(o => modIds.includes(o.id));
+      const modDeltaPerUnit = selectedMods.reduce((sum, o) => sum + Number(o.price_delta_usd_cents || 0), 0);
+
+      const sig = `${product.id}:${[...modIds].sort((a, b) => a - b).join(',')}`;
+      const existing = state.cart.find(c => c.sig === sig);
+
       if (existing) {
         if (existing.quantity >= product.stock_quantity) {
           setStatus(`Max stock reached for ${product.name}.`, true);
@@ -228,21 +400,71 @@
         }
         existing.quantity += 1;
       } else {
-        state.cart.push({ product, quantity: 1 });
+        state.cart.push({
+          sig,
+          product,
+          quantity: 1,
+          modifiers: selectedMods,
+          modDeltaPerUnit
+        });
       }
+
       renderCart();
       syncCustomerDisplay();
+    }
+
+    function renderUpsells() {
+      const hasBakery = state.cart.some(c => c.product.station === 'BAKERY');
+      const hasDrink = state.cart.some(c => c.product.station !== 'BAKERY');
+      const shotOpt = state.modifierGroups.flatMap(g => g.options).find(o => o.name.includes('+1 Espresso Shot'));
+
+      const buttons = [];
+      if (shotOpt && hasDrink) {
+        buttons.push(`<button type="button" class="upsell-chip" id="upsellShotBtn">+1 Espresso Shot (+$0.75)</button>`);
+      }
+      if (hasDrink && !hasBakery) {
+        const bakeryItem = state.products.find(p => p.station === 'BAKERY' && p.stock_quantity > 0);
+        if (bakeryItem) {
+          buttons.push(`<button type="button" class="upsell-chip" id="upsellBakeryBtn">Pair: ${bakeryItem.name} (${formatUsd(bakeryItem.price_usd_cents)})</button>`);
+        }
+      }
+
+      el.upsellButtons.innerHTML = buttons.join('') || '<span class="muted small">No pairing prompts for current cart.</span>';
+
+      const shotBtn = document.getElementById('upsellShotBtn');
+      if (shotBtn && shotOpt) {
+        shotBtn.addEventListener('click', () => {
+          const lastDrinkIdx = [...state.cart].map((c, i) => ({ c, i })).reverse().find(x => x.c.product.station !== 'BAKERY')?.i;
+          if (lastDrinkIdx === undefined) return;
+          const line = state.cart[lastDrinkIdx];
+          if (!line.modifiers.some(m => m.id === shotOpt.id)) {
+            line.modifiers.push(shotOpt);
+            line.modDeltaPerUnit += Number(shotOpt.price_delta_usd_cents || 0);
+            renderCart();
+            syncCustomerDisplay();
+          }
+        });
+      }
+
+      const bakeryBtn = document.getElementById('upsellBakeryBtn');
+      if (bakeryBtn) {
+        bakeryBtn.addEventListener('click', () => {
+          const bakeryItem = state.products.find(p => p.station === 'BAKERY' && p.stock_quantity > 0);
+          if (bakeryItem) addConfiguredItemToCart(bakeryItem, []);
+        });
+      }
     }
 
     function renderCart() {
       if (!state.cart.length) {
         el.cartItems.innerHTML = '<div class="empty">Cart is empty.</div>';
       } else {
-        el.cartItems.innerHTML = state.cart.map((item, idx) => `
+        el.cartItems.innerHTML = state.cart.map((line, idx) => `
           <div class="cart-row">
             <div>
-              <div class="name">${item.product.name}</div>
-              <div class="meta">${item.quantity} × ${formatConverted(item.product.price_usd_cents)}</div>
+              <div class="name">${line.quantity} × ${line.product.name}</div>
+              ${line.modifiers.length ? `<div class="mods">${line.modifiers.map(m => m.name).join(' · ')}</div>` : ''}
+              <div class="meta">${formatConverted(getLineUnitCents(line) * line.quantity)}</div>
             </div>
             <button type="button" class="btn subtle" data-remove="${idx}">✕</button>
           </div>
@@ -257,28 +479,62 @@
         });
       }
 
+      renderUpsells();
+
       const subtotal = getSubtotalCents();
+      const discount = getCupDiscountCents();
+      const total = getTotalCents();
+
       el.subtotalUsd.textContent = formatUsd(subtotal);
-      el.convertedTotal.textContent = formatConverted(subtotal);
+      el.discountUsd.textContent = `-${formatUsd(discount)}`;
+      el.totalUsd.textContent = formatUsd(total);
+      el.convertedTotal.textContent = formatConverted(total);
     }
 
-    async function loadCatalogAndFx() {
-      const [fxRes, prodRes] = await Promise.all([
+    async function loadAllData() {
+      const [fxRes, prodRes, modRes] = await Promise.all([
         fetch('/api/currencies'),
-        fetch('/api/products')
+        fetch('/api/products'),
+        fetch('/api/modifiers')
       ]);
       const fxData = await fxRes.json();
       const prodData = await prodRes.json();
+      const modData = await modRes.json();
+
       state.currencies = fxData.currencies || [];
       if (!state.currencies.some(c => c.code === state.currencyCode) && state.currencies[0]) {
         state.currencyCode = state.currencies[0].code;
       }
       state.products = prodData.products || [];
+      state.modifierGroups = modData.groups || [];
+      state.upsells = modData.upsells || [];
+
       renderCurrencies();
       renderProducts();
       renderCart();
       syncCustomerDisplay();
     }
+
+    // Order type toggles
+    document.querySelectorAll('.seg-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.orderType = btn.dataset.orderType;
+        document.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b === btn));
+        el.tableLabelInput.classList.toggle('hidden', state.orderType !== 'DINE_IN');
+        syncCustomerDisplay();
+      });
+    });
+
+    el.tableLabelInput.addEventListener('input', () => {
+      state.tableLabel = el.tableLabelInput.value.trim();
+      syncCustomerDisplay();
+    });
+
+    el.reusableCupCheckbox.addEventListener('change', () => {
+      state.reusableCup = el.reusableCupCheckbox.checked;
+      renderCart();
+      syncCustomerDisplay();
+    });
 
     // Menus
     document.querySelectorAll('.menu-btn').forEach(btn => {
@@ -298,7 +554,9 @@
       btn.addEventListener('click', async () => {
         const action = btn.dataset.action;
         if (action === 'open-customer') {
-          window.open('/customer.html', 'pos_customer', 'width=900,height=650');
+          window.open('/customer.html', 'pos_customer', 'width=960,height=680');
+        } else if (action === 'open-kds') {
+          window.open('/kds.html', 'pos_kds', 'width=1200,height=780');
         } else if (action === 'clear-cart') {
           state.cart = [];
           renderCart();
@@ -315,10 +573,18 @@
         } else if (action === 'toggle-product-form') {
           el.addProductForm.classList.toggle('hidden');
         } else if (action === 'refresh-data') {
-          await loadCatalogAndFx();
-          setStatus('Catalog and FX rates refreshed.');
+          await loadAllData();
+          setStatus('Catalog, FX rates, and modifiers refreshed.');
         }
       });
+    });
+
+    el.closeModBtn.addEventListener('click', closeModifierModal);
+    el.cancelModBtn.addEventListener('click', closeModifierModal);
+    el.confirmModBtn.addEventListener('click', () => {
+      if (!state.activeProduct) return;
+      addConfiguredItemToCart(state.activeProduct, [...state.selectedModIds]);
+      closeModifierModal();
     });
 
     el.currencySelect.addEventListener('change', () => {
@@ -382,6 +648,7 @@
           price_usd_cents: Number(form.get('price_usd_cents')),
           cost_usd_cents: Number(form.get('cost_usd_cents') || 0),
           stock_quantity: Number(form.get('stock_quantity') || 0),
+          station: form.get('station'),
           manager_pin: form.get('manager_pin')
         })
       });
@@ -392,8 +659,8 @@
       }
       el.addProductForm.reset();
       el.addProductForm.classList.add('hidden');
-      await loadCatalogAndFx();
-      setStatus(`Added ${data.product.name}.`);
+      await loadAllData();
+      setStatus(`Added ${data.product.name} (${data.product.station}).`);
     });
 
     el.checkoutBtn.addEventListener('click', async () => {
@@ -414,9 +681,13 @@
         },
         body: JSON.stringify({
           currency_code: state.currencyCode,
-          items: state.cart.map(item => ({
-            product_id: item.product.id,
-            quantity: item.quantity
+          order_type: state.orderType,
+          table_label: state.tableLabel,
+          reusable_cup: state.reusableCup,
+          items: state.cart.map(line => ({
+            product_id: line.product.id,
+            quantity: line.quantity,
+            modifier_option_ids: line.modifiers.map(m => m.id)
           }))
         })
       });
@@ -428,9 +699,12 @@
 
       const receipt = data.sale;
       state.cart = [];
-      await loadCatalogAndFx();
+      state.reusableCup = false;
+      el.reusableCupCheckbox.checked = false;
+      await loadAllData();
       syncCustomerDisplay(receipt);
-      setStatus(`Sale complete: ${receipt.receipt_number} (${formatUsd(receipt.total_usd_cents)})`);
+      const stations = (receipt.tickets || []).map(t => t.station).join(', ');
+      setStatus(`Sale ${receipt.receipt_number} complete (${formatUsd(receipt.total_usd_cents)}) · KDS: ${stations || 'None'}`);
     });
 
     (async () => {
@@ -441,7 +715,7 @@
           document.querySelector('.brand').textContent = `${health.businessName} · POS`;
         }
       } catch (_) {}
-      await loadCatalogAndFx();
+      await loadAllData();
     })();
   </script>
 </body>

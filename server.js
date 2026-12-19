@@ -21,7 +21,8 @@ const ALL_PERMISSIONS = [
   'fx_rates',
   'business_settings',
   'pin_manager',
-  'users_roles'
+  'users_roles',
+  'kds'
 ];
 
 const db = new DatabaseSync('pos.db');
@@ -53,7 +54,7 @@ function getCurrentManagerPin() {
 
 function getCurrentBusinessName() {
   const row = getShopSettingsRow();
-  return row && row.business_name ? String(row.business_name) : "Franco's Grill";
+  return row && row.business_name ? String(row.business_name) : "Franco's Grill & Coffee";
 }
 
 function isValidManagerPin(pin) {
@@ -93,16 +94,23 @@ function runInTransaction(fn) {
   }
 }
 
+function ensureColumn(tableName, columnName, definitionSql) {
+  const cols = db.prepare(`PRAGMA table_info(${tableName})`).all();
+  if (!cols.some(c => c.name === columnName)) {
+    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definitionSql}`);
+  }
+}
+
 db.exec(`
   CREATE TABLE IF NOT EXISTS shop_settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
-    business_name TEXT NOT NULL DEFAULT 'Franco''s Grill',
+    business_name TEXT NOT NULL DEFAULT 'Franco''s Grill & Coffee',
     manager_pin TEXT NOT NULL DEFAULT '1234',
     updated_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
   );
 
   INSERT OR IGNORE INTO shop_settings (id, business_name, manager_pin)
-  VALUES (1, 'Franco''s Grill', '${DEFAULT_MANAGER_PIN.replace(/'/g, "''")}');
+  VALUES (1, 'Franco''s Grill & Coffee', '${DEFAULT_MANAGER_PIN.replace(/'/g, "''")}');
 
   CREATE TABLE IF NOT EXISTS currencies (
     code TEXT PRIMARY KEY,
@@ -119,8 +127,14 @@ db.exec(`
 
   CREATE TABLE IF NOT EXISTS categories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE
+    name TEXT NOT NULL UNIQUE,
+    default_station TEXT NOT NULL DEFAULT 'ESPRESSO' CHECK (default_station IN ('ESPRESSO', 'COLD_BAR', 'BAKERY', 'NONE'))
   );
+
+  INSERT OR IGNORE INTO categories (name, default_station) VALUES
+    ('Espresso', 'ESPRESSO'),
+    ('Cold Bar', 'COLD_BAR'),
+    ('Bakery', 'BAKERY');
 
   CREATE TABLE IF NOT EXISTS products (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -131,8 +145,37 @@ db.exec(`
     cost_usd_cents INTEGER NOT NULL DEFAULT 0 CHECK (cost_usd_cents >= 0),
     tax_rate_bps INTEGER NOT NULL DEFAULT 0 CHECK (tax_rate_bps >= 0 AND tax_rate_bps <= 10000),
     stock_quantity INTEGER NOT NULL DEFAULT 0 CHECK (stock_quantity >= 0),
+    station TEXT NOT NULL DEFAULT 'ESPRESSO' CHECK (station IN ('ESPRESSO', 'COLD_BAR', 'BAKERY', 'NONE')),
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
+  );
+
+  CREATE TABLE IF NOT EXISTS modifier_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    selection_type TEXT NOT NULL CHECK (selection_type IN ('SINGLE', 'MULTI')),
+    is_required INTEGER NOT NULL DEFAULT 0 CHECK (is_required IN (0, 1)),
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS modifier_options (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id INTEGER NOT NULL REFERENCES modifier_groups(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    price_delta_usd_cents INTEGER NOT NULL DEFAULT 0,
+    station TEXT NOT NULL DEFAULT 'NONE' CHECK (station IN ('ESPRESSO', 'COLD_BAR', 'BAKERY', 'NONE')),
+    is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
+  );
+
+  CREATE TABLE IF NOT EXISTS upsell_rules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    rule_type TEXT NOT NULL CHECK (rule_type IN ('PAIRING', 'EXTRA_SHOT', 'REUSABLE_CUP')),
+    title TEXT NOT NULL,
+    subtitle TEXT NOT NULL DEFAULT '',
+    discount_usd_cents INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
   );
 
   CREATE TABLE IF NOT EXISTS inventory_movements (
@@ -169,6 +212,11 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     receipt_number TEXT NOT NULL UNIQUE,
     currency_code TEXT NOT NULL REFERENCES currencies(code),
+    order_type TEXT NOT NULL DEFAULT 'TAKEAWAY' CHECK (order_type IN ('DINE_IN', 'TAKEAWAY')),
+    table_label TEXT NOT NULL DEFAULT '',
+    reusable_cup INTEGER NOT NULL DEFAULT 0 CHECK (reusable_cup IN (0, 1)),
+    subtotal_usd_cents INTEGER NOT NULL DEFAULT 0 CHECK (subtotal_usd_cents >= 0),
+    discount_usd_cents INTEGER NOT NULL DEFAULT 0 CHECK (discount_usd_cents >= 0),
     total_usd_cents INTEGER NOT NULL CHECK (total_usd_cents >= 0),
     status TEXT NOT NULL DEFAULT 'COMPLETED' CHECK (status IN ('COMPLETED', 'REFUNDED')),
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
@@ -179,11 +227,117 @@ db.exec(`
     sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
     product_id INTEGER NOT NULL REFERENCES products(id),
     quantity INTEGER NOT NULL CHECK (quantity > 0),
-    unit_price_usd_cents INTEGER NOT NULL CHECK (unit_price_usd_cents >= 0)
+    unit_price_usd_cents INTEGER NOT NULL CHECK (unit_price_usd_cents >= 0),
+    modifiers_price_usd_cents INTEGER NOT NULL DEFAULT 0 CHECK (modifiers_price_usd_cents >= 0),
+    station TEXT NOT NULL DEFAULT 'ESPRESSO'
+  );
+
+  CREATE TABLE IF NOT EXISTS sale_item_modifiers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sale_item_id INTEGER NOT NULL REFERENCES sale_items(id) ON DELETE CASCADE,
+    modifier_option_id INTEGER NOT NULL REFERENCES modifier_options(id),
+    modifier_name TEXT NOT NULL,
+    price_delta_usd_cents INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS kitchen_tickets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sale_id INTEGER NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+    receipt_number TEXT NOT NULL,
+    ticket_number TEXT NOT NULL UNIQUE,
+    station TEXT NOT NULL CHECK (station IN ('ESPRESSO', 'COLD_BAR', 'BAKERY')),
+    order_type TEXT NOT NULL CHECK (order_type IN ('DINE_IN', 'TAKEAWAY')),
+    table_label TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'QUEUED' CHECK (status IN ('QUEUED', 'PREPARING', 'READY', 'SERVED')),
+    items_json TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
   );
 `);
 
-// Seed a default OWNER account if no users exist yet
+ensureColumn('categories', 'default_station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
+ensureColumn('products', 'station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
+ensureColumn('sales', 'order_type', "TEXT NOT NULL DEFAULT 'TAKEAWAY'");
+ensureColumn('sales', 'table_label', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('sales', 'reusable_cup', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('sales', 'subtotal_usd_cents', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('sales', 'discount_usd_cents', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('sale_items', 'modifiers_price_usd_cents', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('sale_items', 'station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
+
+// Seed modifier groups once
+const seedGroups = [
+  ['SIZE', 'Size', 'SINGLE', 1, 1],
+  ['TEMP', 'Temperature', 'SINGLE', 1, 2],
+  ['MILK', 'Milk Type', 'SINGLE', 0, 3],
+  ['SWEETNESS', 'Sweetness', 'SINGLE', 0, 4],
+  ['ICE', 'Ice Level', 'SINGLE', 0, 5],
+  ['SHOTS', 'Extra Shots', 'MULTI', 0, 6],
+  ['SYRUPS', 'Syrups & Add-Ons', 'MULTI', 0, 7]
+];
+const insertGroup = db.prepare(`
+  INSERT OR IGNORE INTO modifier_groups (code, name, selection_type, is_required, sort_order)
+  VALUES (?, ?, ?, ?, ?)
+`);
+for (const g of seedGroups) insertGroup.run(...g);
+
+const groupMap = Object.fromEntries(
+  db.prepare('SELECT id, code FROM modifier_groups').all().map(r => [r.code, r.id])
+);
+
+const existingOptions = db.prepare('SELECT COUNT(*) AS count FROM modifier_options').get();
+if (!existingOptions || existingOptions.count === 0) {
+  const insertOpt = db.prepare(`
+    INSERT INTO modifier_options (group_id, name, price_delta_usd_cents, station, is_default)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+  const options = [
+    [groupMap.SIZE, 'Small (S)', 0, 'NONE', 0],
+    [groupMap.SIZE, 'Medium (M)', 50, 'NONE', 1],
+    [groupMap.SIZE, 'Large (L)', 100, 'NONE', 0],
+
+    [groupMap.TEMP, 'Hot', 0, 'ESPRESSO', 1],
+    [groupMap.TEMP, 'Iced', 0, 'COLD_BAR', 0],
+
+    [groupMap.MILK, 'Whole Milk', 0, 'NONE', 1],
+    [groupMap.MILK, 'Oat Milk', 75, 'NONE', 0],
+    [groupMap.MILK, 'Soy Milk', 60, 'NONE', 0],
+    [groupMap.MILK, 'Almond Milk', 75, 'NONE', 0],
+
+    [groupMap.SWEETNESS, '100% Sweet', 0, 'NONE', 1],
+    [groupMap.SWEETNESS, '75% Sweet', 0, 'NONE', 0],
+    [groupMap.SWEETNESS, '50% Sweet', 0, 'NONE', 0],
+    [groupMap.SWEETNESS, '25% Sweet', 0, 'NONE', 0],
+    [groupMap.SWEETNESS, 'Unsweetened', 0, 'NONE', 0],
+
+    [groupMap.ICE, 'Regular Ice', 0, 'COLD_BAR', 1],
+    [groupMap.ICE, 'Less Ice', 0, 'COLD_BAR', 0],
+    [groupMap.ICE, 'Extra Ice', 0, 'COLD_BAR', 0],
+    [groupMap.ICE, 'No Ice', 0, 'NONE', 0],
+
+    [groupMap.SHOTS, '+1 Espresso Shot', 75, 'ESPRESSO', 0],
+    [groupMap.SHOTS, '+2 Espresso Shots', 140, 'ESPRESSO', 0],
+
+    [groupMap.SYRUPS, 'Vanilla Syrup', 50, 'NONE', 0],
+    [groupMap.SYRUPS, 'Caramel Syrup', 50, 'NONE', 0],
+    [groupMap.SYRUPS, 'Hazelnut Syrup', 50, 'NONE', 0],
+    [groupMap.SYRUPS, 'Cold Foam', 85, 'COLD_BAR', 0],
+    [groupMap.SYRUPS, 'Warm Pastry Finish', 0, 'BAKERY', 0]
+  ];
+  for (const opt of options) insertOpt.run(...opt);
+}
+
+const existingUpsells = db.prepare('SELECT COUNT(*) AS count FROM upsell_rules').get();
+if (!existingUpsells || existingUpsells.count === 0) {
+  const insertUpsell = db.prepare(`
+    INSERT INTO upsell_rules (rule_type, title, subtitle, discount_usd_cents)
+    VALUES (?, ?, ?, ?)
+  `);
+  insertUpsell.run('EXTRA_SHOT', 'Add +1 Espresso Shot', 'Boost the last drink in cart', 75);
+  insertUpsell.run('PAIRING', 'Pastry + Coffee Pairing', 'Add a bakery item to your order', 0);
+  insertUpsell.run('REUSABLE_CUP', 'Reusable Cup Discount', 'Bring your own tumbler (-$0.25)', -25);
+}
+
+// Seed default OWNER account if no users exist yet
 const existingUsers = db.prepare('SELECT COUNT(*) AS count FROM users').get();
 if (!existingUsers || existingUsers.count === 0) {
   db.prepare(`
@@ -254,27 +408,49 @@ app.get('/api/currencies', (req, res) => {
   res.json({ currencies: rows });
 });
 
+app.get('/api/modifiers', (req, res) => {
+  const groups = db.prepare('SELECT * FROM modifier_groups ORDER BY sort_order, id').all();
+  const options = db.prepare('SELECT * FROM modifier_options WHERE is_active = 1 ORDER BY id').all();
+  const upsells = db.prepare('SELECT * FROM upsell_rules WHERE is_active = 1 ORDER BY id').all();
+  res.json({
+    groups: groups.map(g => ({ ...g, options: options.filter(o => o.group_id === g.id) })),
+    upsells
+  });
+});
+
 app.get('/api/products', (req, res) => {
   const rows = db.prepare('SELECT * FROM products WHERE is_active = 1 ORDER BY name').all();
   res.json({ products: rows });
 });
 
 app.post('/api/products', requireAuth, requireManagerPin, (req, res) => {
-  const { sku, name, price_usd_cents = 0, cost_usd_cents = 0, stock_quantity = 0 } = req.body || {};
+  const {
+    sku,
+    name,
+    price_usd_cents = 0,
+    cost_usd_cents = 0,
+    stock_quantity = 0,
+    station = 'ESPRESSO'
+  } = req.body || {};
+
   if (!sku || !name) {
     return res.status(400).json({ error: 'sku and name are required.' });
   }
+  const normalizedStation = ['ESPRESSO', 'COLD_BAR', 'BAKERY', 'NONE'].includes(String(station).toUpperCase())
+    ? String(station).toUpperCase()
+    : 'ESPRESSO';
 
   const created = runInTransaction(() => {
     const info = db.prepare(`
-      INSERT INTO products (sku, name, price_usd_cents, cost_usd_cents, stock_quantity)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO products (sku, name, price_usd_cents, cost_usd_cents, stock_quantity, station)
+      VALUES (?, ?, ?, ?, ?, ?)
     `).run(
       String(sku).trim(),
       String(name).trim(),
       Number(price_usd_cents),
       Number(cost_usd_cents),
-      Number(stock_quantity)
+      Number(stock_quantity),
+      normalizedStation
     );
 
     const productId = Number(info.lastInsertRowid);
@@ -290,14 +466,35 @@ app.post('/api/products', requireAuth, requireManagerPin, (req, res) => {
 });
 
 app.post('/api/sales', requireAuth, (req, res) => {
-  const { currency_code = 'USD', items = [] } = req.body || {};
+  const {
+    currency_code = 'USD',
+    order_type = 'TAKEAWAY',
+    table_label = '',
+    reusable_cup = false,
+    items = []
+  } = req.body || {};
+
+  const normalizedOrderType = String(order_type).toUpperCase() === 'DINE_IN' ? 'DINE_IN' : 'TAKEAWAY';
+  const cleanTableLabel = normalizedOrderType === 'DINE_IN' ? String(table_label || '').trim() : '';
+  const hasReusableCup = Boolean(reusable_cup);
+
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'At least one item is required.' });
   }
 
+  const cupRule = db.prepare(`
+    SELECT discount_usd_cents FROM upsell_rules WHERE rule_type = 'REUSABLE_CUP' AND is_active = 1 LIMIT 1
+  `).get();
+  const cupDiscountCents = hasReusableCup && cupRule
+    ? Math.abs(Number(cupRule.discount_usd_cents || 25))
+    : 0;
+
+  const findOption = db.prepare('SELECT * FROM modifier_options WHERE id = ? AND is_active = 1');
+
   const result = runInTransaction(() => {
-    let totalUsdCents = 0;
+    let subtotalUsdCents = 0;
     const normalizedItems = [];
+    const ticketsByStation = new Map();
 
     for (const item of items) {
       const product = db.prepare('SELECT * FROM products WHERE id = ? AND is_active = 1').get(item.product_id);
@@ -308,37 +505,148 @@ app.post('/api/sales', requireAuth, (req, res) => {
       if (product.stock_quantity < qty) {
         throw new Error(`Insufficient stock for ${product.name}.`);
       }
-      totalUsdCents += product.price_usd_cents * qty;
-      normalizedItems.push({ product, qty });
+
+      const modIds = Array.isArray(item.modifier_option_ids) ? item.modifier_option_ids : [];
+      const selectedMods = [];
+      let modDeltaPerUnit = 0;
+      let routedStation = product.station || 'ESPRESSO';
+
+      for (const modId of modIds) {
+        const opt = findOption.get(Number(modId));
+        if (!opt) continue;
+        selectedMods.push(opt);
+        modDeltaPerUnit += Number(opt.price_delta_usd_cents || 0);
+        if (opt.station === 'COLD_BAR' && routedStation === 'ESPRESSO') {
+          routedStation = 'COLD_BAR';
+        } else if (opt.station === 'BAKERY') {
+          routedStation = 'BAKERY';
+        }
+      }
+
+      const lineTotal = (product.price_usd_cents + modDeltaPerUnit) * qty;
+      subtotalUsdCents += lineTotal;
+      normalizedItems.push({ product, qty, modDeltaPerUnit, selectedMods, routedStation });
+
+      const ticketStation = routedStation === 'NONE' ? 'ESPRESSO' : routedStation;
+      if (!ticketsByStation.has(ticketStation)) ticketsByStation.set(ticketStation, []);
+      ticketsByStation.get(ticketStation).push({
+        name: product.name,
+        quantity: qty,
+        modifiers: selectedMods.map(m => m.name)
+      });
     }
 
+    const discountUsdCents = Math.min(subtotalUsdCents, cupDiscountCents);
+    const totalUsdCents = Math.max(0, subtotalUsdCents - discountUsdCents);
     const receiptNumber = `RCP-${getShopCompactDateString()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
     const saleInfo = db.prepare(`
-      INSERT INTO sales (receipt_number, currency_code, total_usd_cents)
-      VALUES (?, ?, ?)
-    `).run(receiptNumber, String(currency_code).toUpperCase(), totalUsdCents);
+      INSERT INTO sales (
+        receipt_number, currency_code, order_type, table_label,
+        reusable_cup, subtotal_usd_cents, discount_usd_cents, total_usd_cents
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      receiptNumber,
+      String(currency_code).toUpperCase(),
+      normalizedOrderType,
+      cleanTableLabel,
+      hasReusableCup ? 1 : 0,
+      subtotalUsdCents,
+      discountUsdCents,
+      totalUsdCents
+    );
 
     const saleId = Number(saleInfo.lastInsertRowid);
-    for (const { product, qty } of normalizedItems) {
-      db.prepare(`
-        INSERT INTO sale_items (sale_id, product_id, quantity, unit_price_usd_cents)
-        VALUES (?, ?, ?, ?)
-      `).run(saleId, product.id, qty, product.price_usd_cents);
+    const insertSaleItemMod = db.prepare(`
+      INSERT INTO sale_item_modifiers (sale_item_id, modifier_option_id, modifier_name, price_delta_usd_cents)
+      VALUES (?, ?, ?, ?)
+    `);
 
-      db.prepare(`
-        UPDATE products SET stock_quantity = stock_quantity - ? WHERE id = ?
-      `).run(qty, product.id);
+    for (const entry of normalizedItems) {
+      const itemInfo = db.prepare(`
+        INSERT INTO sale_items (sale_id, product_id, quantity, unit_price_usd_cents, modifiers_price_usd_cents, station)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(
+        saleId,
+        entry.product.id,
+        entry.qty,
+        entry.product.price_usd_cents,
+        entry.modDeltaPerUnit,
+        entry.routedStation
+      );
+      const saleItemId = Number(itemInfo.lastInsertRowid);
+
+      for (const mod of entry.selectedMods) {
+        insertSaleItemMod.run(saleItemId, mod.id, mod.name, mod.price_delta_usd_cents);
+      }
+
+      db.prepare('UPDATE products SET stock_quantity = stock_quantity - ? WHERE id = ?')
+        .run(entry.qty, entry.product.id);
 
       db.prepare(`
         INSERT INTO inventory_movements (product_id, quantity_delta, reason, reference_sale_id, note)
         VALUES (?, ?, 'SALE', ?, ?)
-      `).run(product.id, -qty, saleId, receiptNumber);
+      `).run(entry.product.id, -entry.qty, saleId, receiptNumber);
     }
 
-    return { id: saleId, receipt_number: receiptNumber, total_usd_cents: totalUsdCents };
+    const tickets = [];
+    for (const [station, ticketItems] of ticketsByStation.entries()) {
+      const ticketNumber = `KDS-${station.slice(0, 3)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+      db.prepare(`
+        INSERT INTO kitchen_tickets (
+          sale_id, receipt_number, ticket_number, station, order_type, table_label, items_json
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        saleId,
+        receiptNumber,
+        ticketNumber,
+        station,
+        normalizedOrderType,
+        cleanTableLabel,
+        JSON.stringify(ticketItems)
+      );
+      tickets.push({ ticket_number: ticketNumber, station, items: ticketItems });
+    }
+
+    return {
+      id: saleId,
+      receipt_number: receiptNumber,
+      order_type: normalizedOrderType,
+      table_label: cleanTableLabel,
+      subtotal_usd_cents: subtotalUsdCents,
+      discount_usd_cents: discountUsdCents,
+      total_usd_cents: totalUsdCents,
+      tickets
+    };
   });
 
   res.status(201).json({ sale: result });
+});
+
+app.get('/api/kds/tickets', requireAuth, (req, res) => {
+  const station = String(req.query.station || '').toUpperCase();
+  const valid = ['ESPRESSO', 'COLD_BAR', 'BAKERY'];
+  const rows = valid.includes(station)
+    ? db.prepare(`SELECT * FROM kitchen_tickets WHERE station = ? AND status != 'SERVED' ORDER BY id ASC`).all(station)
+    : db.prepare(`SELECT * FROM kitchen_tickets WHERE status != 'SERVED' ORDER BY id ASC`).all();
+
+  res.json({
+    tickets: rows.map(r => ({ ...r, items: JSON.parse(r.items_json) }))
+  });
+});
+
+app.patch('/api/kds/tickets/:id/status', requireAuth, (req, res) => {
+  const status = String(req.body?.status || '').toUpperCase();
+  if (!['QUEUED', 'PREPARING', 'READY', 'SERVED'].includes(status)) {
+    return res.status(400).json({ error: 'Invalid ticket status.' });
+  }
+  const id = Number(req.params.id);
+  db.prepare('UPDATE kitchen_tickets SET status = ? WHERE id = ?').run(status, id);
+  const ticket = db.prepare('SELECT * FROM kitchen_tickets WHERE id = ?').get(id);
+  if (!ticket) return res.status(404).json({ error: 'Ticket not found.' });
+  res.json({ ticket: { ...ticket, items: JSON.parse(ticket.items_json) } });
 });
 
 app.use((err, req, res, next) => {

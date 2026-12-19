@@ -1,0 +1,2 @@
+sku,barcode,name,store_qty,backroom_qty,cost_price,reorder_threshold
+SKU-1,890123,Coffee Beans 1kg,18,10,8.0,5.0

@@ -1,0 +1,2 @@
+receipt_number,created_at,status,customer_id,subtotal,tax,total,credit_added,void_reason
+1,2026-12-19T07:35:14.100660+00:00,COMPLETED,c1,22.0,2.2,24.2,0.2,
