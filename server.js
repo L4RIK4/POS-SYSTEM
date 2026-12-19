@@ -14,6 +14,8 @@ const ALL_PERMISSIONS = [
   'business_settings', 'pin_manager', 'users_roles', 'kds', 'inventory'
 ];
 
+const STAFF_ROLES = ['OWNER', 'MANAGER', 'CASHIER', 'BARISTA'];
+
 const VOID_REASON_CODES = [
   'CUSTOMER_CHANGED_MIND', 'WRONG_ORDER_ENTRY', 'BARISTA_REMAKE',
   'OUT_OF_STOCK', 'PAYMENT_ERROR', 'OTHER'
@@ -97,6 +99,19 @@ function ensureColumn(tableName, columnName, definitionSql) {
   if (!cols.some(c => c.name === columnName)) {
     db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definitionSql}`);
   }
+}
+
+function csvEscape(value) {
+  const str = value === null || value === undefined ? '' : String(value);
+  return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+}
+
+function toCsv(headers, rows) {
+  const lines = [headers.map(csvEscape).join(',')];
+  for (const r of rows) {
+    lines.push(r.map(csvEscape).join(','));
+  }
+  return lines.join('\r\n');
 }
 
 db.exec(`
@@ -380,6 +395,11 @@ db.exec(`
   );
 `);
 
+ensureColumn('users', 'email', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('users', 'contact_number', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('users', 'address', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('users', 'id_number', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('users', 'approval_status', "TEXT NOT NULL DEFAULT 'APPROVED'");
 ensureColumn('categories', 'default_station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
 ensureColumn('products', 'station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
 ensureColumn('products', 'is_pinned', 'INTEGER NOT NULL DEFAULT 0');
@@ -503,7 +523,6 @@ if (!existingOptions || existingOptions.count === 0) {
   for (const opt of options) insertOpt.run(...opt);
 }
 
-// Seed default modifier BOM links once if empty
 const existingModRecipes = db.prepare('SELECT COUNT(*) AS count FROM modifier_recipes').get();
 if (!existingModRecipes || existingModRecipes.count === 0) {
   const ingMap = Object.fromEntries(db.prepare('SELECT id, sku FROM ingredients').all().map(r => [r.sku, r.id]));
@@ -564,6 +583,13 @@ function requireAuth(req, res, next) {
   next();
 }
 
+function requireManagerOrOwner(req, res, next) {
+  if (!['OWNER', 'MANAGER'].includes(String(req.user?.role || '').toUpperCase())) {
+    return res.status(403).json({ error: 'Manager or Owner role required.' });
+  }
+  next();
+}
+
 function getOpenShift() {
   return db.prepare(`
     SELECT s.*, u.full_name AS opened_by_name
@@ -616,6 +642,7 @@ app.get('/api/health', (req, res) => {
     businessName: getCurrentBusinessName(),
     date: getShopDateString(),
     permissionsCount: ALL_PERMISSIONS.length,
+    roles: STAFF_ROLES,
     voidReasonCodes: VOID_REASON_CODES,
     wasteReasonCodes: WASTE_REASON_CODES,
     paymentMethods: PAYMENT_METHODS,
@@ -632,6 +659,149 @@ app.post('/api/auth/login', (req, res) => {
   const token = crypto.randomBytes(32).toString('hex');
   db.prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)').run(token, user.id);
   res.json({ token, user: { id: user.id, username: user.username, full_name: user.full_name, role: user.role } });
+});
+
+// Phase 4: Staff Users, Roles & Settings
+app.get('/api/users', requireAuth, requireManagerOrOwner, (req, res) => {
+  const users = db.prepare(`
+    SELECT id, username, full_name, email, contact_number, role, approval_status, created_at
+    FROM users ORDER BY id ASC
+  `).all();
+  res.json({ users, roles: STAFF_ROLES });
+});
+
+app.post('/api/users', requireAuth, requireManagerOrOwner, requireManagerPin, (req, res) => {
+  const { username, full_name, password, role = 'CASHIER', approval_status = 'APPROVED', email = '', contact_number = '' } = req.body || {};
+  const cleanUser = String(username || '').trim().toLowerCase();
+  const cleanName = String(full_name || '').trim();
+  const cleanRole = STAFF_ROLES.includes(String(role).toUpperCase()) ? String(role).toUpperCase() : 'CASHIER';
+  const cleanStatus = ['PENDING', 'APPROVED', 'REJECTED'].includes(String(approval_status).toUpperCase()) ? String(approval_status).toUpperCase() : 'APPROVED';
+  if (!cleanUser || !cleanName || String(password || '').length < 4) {
+    return res.status(400).json({ error: 'username, full_name, and password (min 4 chars) are required.' });
+  }
+  const info = db.prepare(`
+    INSERT INTO users (username, full_name, email, contact_number, role, approval_status, password_hash)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(cleanUser, cleanName, String(email || '').trim(), String(contact_number || '').trim(), cleanRole, cleanStatus, hashPassword(String(password)));
+  const id = Number(info.lastInsertRowid);
+  writeAudit(req.user.id, 'USER_CREATE', 'user', id, `${cleanUser} (${cleanRole}, ${cleanStatus})`);
+  res.status(201).json({ user: db.prepare('SELECT id, username, full_name, role, approval_status FROM users WHERE id = ?').get(id) });
+});
+
+app.patch('/api/users/:id', requireAuth, requireManagerOrOwner, requireManagerPin, (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'User not found.' });
+  const nextRole = req.body?.role && STAFF_ROLES.includes(String(req.body.role).toUpperCase()) ? String(req.body.role).toUpperCase() : existing.role;
+  const nextStatus = req.body?.approval_status && ['PENDING', 'APPROVED', 'REJECTED'].includes(String(req.body.approval_status).toUpperCase())
+    ? String(req.body.approval_status).toUpperCase() : existing.approval_status;
+  if (req.body?.password && String(req.body.password).length >= 4) {
+    db.prepare('UPDATE users SET role = ?, approval_status = ?, password_hash = ? WHERE id = ?').run(nextRole, nextStatus, hashPassword(String(req.body.password)), id);
+  } else {
+    db.prepare('UPDATE users SET role = ?, approval_status = ? WHERE id = ?').run(nextRole, nextStatus, id);
+  }
+  writeAudit(req.user.id, 'USER_UPDATE', 'user', id, `role=${nextRole} status=${nextStatus}`);
+  res.json({ user: db.prepare('SELECT id, username, full_name, role, approval_status FROM users WHERE id = ?').get(id) });
+});
+
+app.get('/api/settings', requireAuth, (req, res) => {
+  const row = getShopSettingsRow();
+  res.json({ id: 1, business_name: row?.business_name || getCurrentBusinessName() });
+});
+
+app.put('/api/settings', requireAuth, requireManagerOrOwner, requireManagerPin, (req, res) => {
+  const nextName = String(req.body?.business_name || '').trim() || getCurrentBusinessName();
+  const nextPin = req.body?.new_manager_pin ? String(req.body.new_manager_pin).trim() : getCurrentManagerPin();
+  if (nextPin.length < 4) return res.status(400).json({ error: 'New manager PIN must be at least 4 characters.' });
+  db.prepare(`
+    UPDATE shop_settings SET business_name = ?, manager_pin = ?, updated_at = datetime('now', '+7 hours')
+    WHERE id = 1
+  `).run(nextName, nextPin);
+  writeAudit(req.user.id, 'SETTINGS_UPDATE', 'shop_settings', 1, `business=${nextName}`);
+  res.json({ ok: true, business_name: nextName });
+});
+
+// Phase 4: Reports & CSV Exports
+app.get('/api/reports/summary', requireAuth, (req, res) => {
+  const dateParam = String(req.query.date || getShopDateString()).trim();
+  const salesTotals = db.prepare(`
+    SELECT
+      COUNT(*) AS total_orders,
+      COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN subtotal_usd_cents ELSE 0 END), 0) AS subtotal_usd_cents,
+      COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN discount_usd_cents ELSE 0 END), 0) AS discount_usd_cents,
+      COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN tip_usd_cents ELSE 0 END), 0) AS tip_usd_cents,
+      COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN total_usd_cents ELSE 0 END), 0) AS net_sales_usd_cents,
+      COALESCE(SUM(CASE WHEN status = 'VOIDED' THEN total_usd_cents ELSE 0 END), 0) AS voided_usd_cents
+    FROM sales WHERE substr(created_at, 1, 10) = ?
+  `).get(dateParam);
+
+  const paymentsBreakdown = db.prepare(`
+    SELECT sp.method, COUNT(*) AS tx_count, COALESCE(SUM(sp.amount_usd_cents), 0) AS amount_usd_cents
+    FROM sale_payments sp JOIN sales s ON s.id = sp.sale_id
+    WHERE s.status = 'COMPLETED' AND substr(s.created_at, 1, 10) = ?
+    GROUP BY sp.method ORDER BY amount_usd_cents DESC
+  `).all(dateParam);
+
+  const topItems = db.prepare(`
+    SELECT p.sku, p.name, SUM(si.quantity) AS qty_sold,
+      SUM((si.unit_price_usd_cents + si.modifiers_price_usd_cents) * si.quantity) AS gross_usd_cents
+    FROM sale_items si
+    JOIN sales s ON s.id = si.sale_id
+    JOIN products p ON p.id = si.product_id
+    WHERE s.status = 'COMPLETED' AND substr(s.created_at, 1, 10) = ?
+    GROUP BY p.id ORDER BY qty_sold DESC LIMIT 10
+  `).all(dateParam);
+
+  const wasteSummary = db.prepare(`
+    SELECT reason_code, COUNT(*) AS entries, COALESCE(SUM(quantity), 0) AS total_qty
+    FROM waste_logs WHERE substr(created_at, 1, 10) = ?
+    GROUP BY reason_code ORDER BY total_qty DESC
+  `).all(dateParam);
+
+  const recentAudit = db.prepare(`
+    SELECT a.*, u.full_name AS actor_name
+    FROM audit_logs a LEFT JOIN users u ON u.id = a.actor_id
+    ORDER BY a.id DESC LIMIT 20
+  `).all();
+
+  res.json({ date: dateParam, salesTotals, paymentsBreakdown, topItems, wasteSummary, recentAudit });
+});
+
+app.get('/api/reports/export.csv', requireAuth, (req, res) => {
+  const type = String(req.query.type || 'sales').toLowerCase();
+  const dateParam = String(req.query.date || getShopDateString()).trim();
+  let csv = '';
+
+  if (type === 'inventory') {
+    const rows = db.prepare('SELECT sku, name, unit, location, stock_qty, reorder_level, unit_cost_usd_cents, updated_at FROM ingredients ORDER BY location, name').all();
+    csv = toCsv(
+      ['sku', 'name', 'unit', 'location', 'stock_qty', 'reorder_level', 'unit_cost_usd_cents', 'updated_at'],
+      rows.map(r => [r.sku, r.name, r.unit, r.location, r.stock_qty, r.reorder_level, r.unit_cost_usd_cents, r.updated_at])
+    );
+  } else if (type === 'waste') {
+    const rows = db.prepare(`
+      SELECT w.id, w.reason_code, w.quantity, w.unit, w.note, w.created_at, i.name AS ingredient_name, p.name AS product_name
+      FROM waste_logs w LEFT JOIN ingredients i ON i.id = w.ingredient_id LEFT JOIN products p ON p.id = w.product_id
+      WHERE substr(w.created_at, 1, 10) = ? ORDER BY w.id DESC
+    `).all(dateParam);
+    csv = toCsv(
+      ['id', 'reason_code', 'quantity', 'unit', 'ingredient_name', 'product_name', 'note', 'created_at'],
+      rows.map(r => [r.id, r.reason_code, r.quantity, r.unit, r.ingredient_name, r.product_name, r.note, r.created_at])
+    );
+  } else {
+    const rows = db.prepare(`
+      SELECT receipt_number, currency_code, order_type, table_label, subtotal_usd_cents, discount_usd_cents, tip_usd_cents, total_usd_cents, payment_status, status, void_reason_code, created_at
+      FROM sales WHERE substr(created_at, 1, 10) = ? ORDER BY id DESC
+    `).all(dateParam);
+    csv = toCsv(
+      ['receipt_number', 'currency_code', 'order_type', 'table_label', 'subtotal_usd_cents', 'discount_usd_cents', 'tip_usd_cents', 'total_usd_cents', 'payment_status', 'status', 'void_reason_code', 'created_at'],
+      rows.map(r => [r.receipt_number, r.currency_code, r.order_type, r.table_label, r.subtotal_usd_cents, r.discount_usd_cents, r.tip_usd_cents, r.total_usd_cents, r.payment_status, r.status, r.void_reason_code, r.created_at])
+    );
+  }
+
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="pos-${type}-${dateParam}.csv"`);
+  res.send(csv);
 });
 
 app.get('/api/currencies', (req, res) => res.json({ currencies: db.prepare('SELECT * FROM currencies ORDER BY code').all() }));
@@ -906,7 +1076,7 @@ app.post('/api/shifts/close', requireAuth, requireManagerPin, (req, res) => {
   res.json({ shift: closed });
 });
 
-// Receipts & Voids (with product + modifier BOM stock restoration)
+// Receipts & Voids
 app.get('/api/receipts', requireAuth, (req, res) => {
   const rows = db.prepare(`SELECT s.*, u.full_name AS cashier_name FROM sales s LEFT JOIN users u ON u.id = s.cashier_id ORDER BY s.id DESC LIMIT 50`).all();
   res.json({ receipts: rows, voidReasonCodes: VOID_REASON_CODES });
@@ -964,7 +1134,7 @@ app.post('/api/sales/:id/void', requireAuth, requireManagerPin, (req, res) => {
   res.json({ sale: updated });
 });
 
-// Checkout with Product + Modifier BOM recipe deduction, tips & split tenders
+// Checkout
 app.post('/api/sales', requireAuth, (req, res) => {
   const { currency_code = 'USD', order_type = 'TAKEAWAY', table_label = '', reusable_cup = false, tip_usd_cents = 0, payments = [], held_order_id = null, items = [] } = req.body || {};
   const normalizedOrderType = String(order_type).toUpperCase() === 'DINE_IN' ? 'DINE_IN' : 'TAKEAWAY';
