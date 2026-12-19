@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Multi-Currency POS</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header>
+    <h1 id="headerBrandTitle" style="margin:0;">Multi-Currency POS</h1>
+    <div class="dept-groups-bar">
+      <div class="dept-dropdown-wrap" id="deptSalesWrap">
+        <button type="button" class="dept-toggle-btn" onclick="toggleDeptDropdown('deptSalesWrap', event)">Sales ▾</button>
+        <div class="dept-dropdown-menu">
+          <button type="button" class="btn-secondary" onclick="switchTab('register')">Cashier Register</button>
+          <button type="button" class="btn-secondary" onclick="switchTab('drawer')">Cash Drawer</button>
+          <button type="button" class="btn-secondary" onclick="switchTab('receipts')">Receipts &amp; Refunds</button>
+          <button type="button" class="btn-secondary" onclick="switchTab('reports')">Reports &amp; Profit</button>
+          <button type="button" class="btn-secondary" onclick="switchTab('catalogue')">Catalogue &amp; Stock</button>
+        </div>
+      </div>
+      <div class="dept-dropdown-wrap" id="deptStaffWrap">
+        <button type="button" class="dept-toggle-btn" onclick="toggleDeptDropdown('deptStaffWrap', event)">Staff ▾</button>
+        <div class="dept-dropdown-menu">
+          <button type="button" class="btn-secondary" onclick="switchTab('shift')">My Shift Attendance</button>
+          <button type="button" class="btn-secondary" onclick="window.open('/customer.html', 'POSCustomerDisplay', 'width=940,height=740')">Customer Screen</button>
+        </div>
+      </div>
+      <div class="dept-dropdown-wrap" id="deptAdminWrap">
+        <button type="button" class="dept-toggle-btn" onclick="toggleDeptDropdown('deptAdminWrap', event)">Admin ▾</button>
+        <div class="dept-dropdown-menu">
+          <button type="button" class="btn-secondary" onclick="openUserRecordsModal()">User Records</button>
+          <button type="button" class="btn-secondary" onclick="openApprovalsModal()">Manage Users &amp; Roles</button>
+        </div>
+      </div>
+    </div>
+  </header>
+  <script>
+    function toggleDeptDropdown(id, e) {
+      if (e) e.stopPropagation();
+      const el = document.getElementById(id);
+      const isOpen = el.classList.contains('open');
+      document.querySelectorAll('.dept-dropdown-wrap').forEach(w => w.classList.remove('open'));
+      if (!isOpen) el.classList.add('open');
+    }
+    function switchTab(tab) {
+      document.querySelectorAll('.dept-dropdown-wrap').forEach(w => w.classList.remove('open'));
+    }
+    function openUserRecordsModal() {}
+    function openApprovalsModal() {}
+  </script>
+</body>
+</html>

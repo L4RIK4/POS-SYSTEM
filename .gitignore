@@ -1,0 +1,7 @@
+node_modules/
+pos.db
+pos.db-wal
+pos.db-shm
+pos.db-journal
+*.log
+.env
