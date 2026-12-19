@@ -146,6 +146,7 @@ db.exec(`
     tax_rate_bps INTEGER NOT NULL DEFAULT 0 CHECK (tax_rate_bps >= 0 AND tax_rate_bps <= 10000),
     stock_quantity INTEGER NOT NULL DEFAULT 0 CHECK (stock_quantity >= 0),
     station TEXT NOT NULL DEFAULT 'ESPRESSO' CHECK (station IN ('ESPRESSO', 'COLD_BAR', 'BAKERY', 'NONE')),
+    is_pinned INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1)),
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
   );
@@ -176,6 +177,20 @@ db.exec(`
     subtitle TEXT NOT NULL DEFAULT '',
     discount_usd_cents INTEGER NOT NULL DEFAULT 0,
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
+  );
+
+  CREATE TABLE IF NOT EXISTS held_orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    label TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'HOLD' CHECK (kind IN ('HOLD', 'TAB')),
+    order_type TEXT NOT NULL DEFAULT 'TAKEAWAY' CHECK (order_type IN ('DINE_IN', 'TAKEAWAY')),
+    table_label TEXT NOT NULL DEFAULT '',
+    currency_code TEXT NOT NULL DEFAULT 'USD',
+    reusable_cup INTEGER NOT NULL DEFAULT 0 CHECK (reusable_cup IN (0, 1)),
+    payload_json TEXT NOT NULL,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
   );
 
   CREATE TABLE IF NOT EXISTS inventory_movements (
@@ -256,6 +271,7 @@ db.exec(`
 
 ensureColumn('categories', 'default_station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
 ensureColumn('products', 'station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
+ensureColumn('products', 'is_pinned', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('sales', 'order_type', "TEXT NOT NULL DEFAULT 'TAKEAWAY'");
 ensureColumn('sales', 'table_label', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('sales', 'reusable_cup', 'INTEGER NOT NULL DEFAULT 0');
@@ -337,7 +353,6 @@ if (!existingUpsells || existingUpsells.count === 0) {
   insertUpsell.run('REUSABLE_CUP', 'Reusable Cup Discount', 'Bring your own tumbler (-$0.25)', -25);
 }
 
-// Seed default OWNER account if no users exist yet
 const existingUsers = db.prepare('SELECT COUNT(*) AS count FROM users').get();
 if (!existingUsers || existingUsers.count === 0) {
   db.prepare(`
@@ -419,7 +434,7 @@ app.get('/api/modifiers', (req, res) => {
 });
 
 app.get('/api/products', (req, res) => {
-  const rows = db.prepare('SELECT * FROM products WHERE is_active = 1 ORDER BY name').all();
+  const rows = db.prepare('SELECT * FROM products WHERE is_active = 1 ORDER BY is_pinned DESC, name ASC').all();
   res.json({ products: rows });
 });
 
@@ -430,7 +445,8 @@ app.post('/api/products', requireAuth, requireManagerPin, (req, res) => {
     price_usd_cents = 0,
     cost_usd_cents = 0,
     stock_quantity = 0,
-    station = 'ESPRESSO'
+    station = 'ESPRESSO',
+    is_pinned = false
   } = req.body || {};
 
   if (!sku || !name) {
@@ -442,15 +458,16 @@ app.post('/api/products', requireAuth, requireManagerPin, (req, res) => {
 
   const created = runInTransaction(() => {
     const info = db.prepare(`
-      INSERT INTO products (sku, name, price_usd_cents, cost_usd_cents, stock_quantity, station)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO products (sku, name, price_usd_cents, cost_usd_cents, stock_quantity, station, is_pinned)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(
       String(sku).trim(),
       String(name).trim(),
       Number(price_usd_cents),
       Number(cost_usd_cents),
       Number(stock_quantity),
-      normalizedStation
+      normalizedStation,
+      is_pinned ? 1 : 0
     );
 
     const productId = Number(info.lastInsertRowid);
@@ -465,12 +482,81 @@ app.post('/api/products', requireAuth, requireManagerPin, (req, res) => {
   res.status(201).json({ product: created });
 });
 
+app.patch('/api/products/:id/pin', requireAuth, (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT id, is_pinned FROM products WHERE id = ? AND is_active = 1').get(id);
+  if (!existing) return res.status(404).json({ error: 'Product not found.' });
+  const nextPinned = req.body && req.body.is_pinned !== undefined ? (req.body.is_pinned ? 1 : 0) : (existing.is_pinned ? 0 : 1);
+  db.prepare('UPDATE products SET is_pinned = ? WHERE id = ?').run(nextPinned, id);
+  const product = db.prepare('SELECT * FROM products WHERE id = ?').get(id);
+  res.json({ product });
+});
+
+// Phase 1: Hold / Park & Open Tabs
+app.get('/api/orders/held', requireAuth, (req, res) => {
+  const rows = db.prepare('SELECT * FROM held_orders ORDER BY kind DESC, updated_at DESC, id DESC').all();
+  res.json({
+    orders: rows.map(r => ({ ...r, payload: JSON.parse(r.payload_json) }))
+  });
+});
+
+app.post('/api/orders/held', requireAuth, (req, res) => {
+  const {
+    id,
+    label,
+    kind = 'HOLD',
+    order_type = 'TAKEAWAY',
+    table_label = '',
+    currency_code = 'USD',
+    reusable_cup = false,
+    items = []
+  } = req.body || {};
+
+  if (!Array.isArray(items) || items.length === 0) {
+    return res.status(400).json({ error: 'Cannot park or open a tab with an empty cart.' });
+  }
+
+  const normalizedKind = String(kind).toUpperCase() === 'TAB' ? 'TAB' : 'HOLD';
+  const normalizedOrderType = String(order_type).toUpperCase() === 'DINE_IN' ? 'DINE_IN' : 'TAKEAWAY';
+  const cleanTable = String(table_label || '').trim();
+  const cleanLabel = String(label || '').trim() || (cleanTable ? `Table ${cleanTable}` : `Order #${Date.now().toString().slice(-4)}`);
+  const payloadJson = JSON.stringify({ items });
+
+  if (id) {
+    const existing = db.prepare('SELECT id FROM held_orders WHERE id = ?').get(Number(id));
+    if (existing) {
+      db.prepare(`
+        UPDATE held_orders
+        SET label = ?, kind = ?, order_type = ?, table_label = ?, currency_code = ?, reusable_cup = ?, payload_json = ?, updated_at = datetime('now', '+7 hours')
+        WHERE id = ?
+      `).run(cleanLabel, normalizedKind, normalizedOrderType, cleanTable, String(currency_code).toUpperCase(), reusable_cup ? 1 : 0, payloadJson, Number(id));
+      const row = db.prepare('SELECT * FROM held_orders WHERE id = ?').get(Number(id));
+      return res.json({ order: { ...row, payload: JSON.parse(row.payload_json) } });
+    }
+  }
+
+  const info = db.prepare(`
+    INSERT INTO held_orders (label, kind, order_type, table_label, currency_code, reusable_cup, payload_json, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(cleanLabel, normalizedKind, normalizedOrderType, cleanTable, String(currency_code).toUpperCase(), reusable_cup ? 1 : 0, payloadJson, req.user.id);
+
+  const row = db.prepare('SELECT * FROM held_orders WHERE id = ?').get(Number(info.lastInsertRowid));
+  res.status(201).json({ order: { ...row, payload: JSON.parse(row.payload_json) } });
+});
+
+app.delete('/api/orders/held/:id', requireAuth, (req, res) => {
+  const id = Number(req.params.id);
+  db.prepare('DELETE FROM held_orders WHERE id = ?').run(id);
+  res.json({ ok: true });
+});
+
 app.post('/api/sales', requireAuth, (req, res) => {
   const {
     currency_code = 'USD',
     order_type = 'TAKEAWAY',
     table_label = '',
     reusable_cup = false,
+    held_order_id = null,
     items = []
   } = req.body || {};
 
@@ -608,6 +694,10 @@ app.post('/api/sales', requireAuth, (req, res) => {
         JSON.stringify(ticketItems)
       );
       tickets.push({ ticket_number: ticketNumber, station, items: ticketItems });
+    }
+
+    if (held_order_id) {
+      db.prepare('DELETE FROM held_orders WHERE id = ?').run(Number(held_order_id));
     }
 
     return {

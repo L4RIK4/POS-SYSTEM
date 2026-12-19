@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Customer Display — Multi-Currency POS</title>
+  <title>Customer Display — Cozy Coffee POS</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body class="customer-body">
@@ -64,9 +64,10 @@
       const cur = payload.currency || { code: 'USD' };
       el.currencyBadge.textContent = cur.code;
 
+      const tabPart = payload.tabLabel ? ` · ${payload.tabLabel}` : '';
       const orderType = payload.orderType === 'DINE_IN'
-        ? `DINE-IN${payload.tableLabel ? ` · ${payload.tableLabel}` : ''}`
-        : 'TAKEAWAY';
+        ? `DINE-IN${payload.tableLabel ? ` · ${payload.tableLabel}` : ''}${tabPart}`
+        : `TAKEAWAY${tabPart}`;
       el.orderTypeBadge.textContent = orderType;
 
       const items = payload.items || [];
@@ -112,7 +113,7 @@
     (async () => {
       try {
         const health = await fetch('/api/health').then(r => r.json());
-        if (health.businessName) el.shopTitle.textContent = health.businessName;
+        if (health.businessName) el.shopTitle.textContent = `☕ ${health.businessName}`;
       } catch (_) {}
 
       try {
