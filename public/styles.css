@@ -959,3 +959,34 @@ select {
     grid-template-columns: 1fr;
   }
 }
+
+.tip-box {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tip-custom {
+  width: 96px;
+}
+
+.tender-row {
+  display: grid;
+  grid-template-columns: 145px 120px 1fr auto auto;
+  gap: 8px;
+  align-items: center;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+}
+
+@media (max-width: 720px) {
+  .tender-row {
+    grid-template-columns: 1fr 1fr;
+  }
+}
