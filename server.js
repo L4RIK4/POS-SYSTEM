@@ -11,12 +11,16 @@ const SHOP_OFFSET_MINUTES = 7 * 60; // Asia/Phnom_Penh (+07:00)
 const ALL_PERMISSIONS = [
   'register', 'shift', 'cash_drawer', 'customer_screen', 'customer_ad',
   'stock_adjust', 'catalogue', 'receipts', 'reports', 'fx_rates',
-  'business_settings', 'pin_manager', 'users_roles', 'kds'
+  'business_settings', 'pin_manager', 'users_roles', 'kds', 'inventory'
 ];
 
 const VOID_REASON_CODES = [
   'CUSTOMER_CHANGED_MIND', 'WRONG_ORDER_ENTRY', 'BARISTA_REMAKE',
   'OUT_OF_STOCK', 'PAYMENT_ERROR', 'OTHER'
+];
+
+const WASTE_REASON_CODES = [
+  'SPILL', 'REMAKE', 'EXPIRED', 'DAMAGED', 'OTHER'
 ];
 
 const PAYMENT_METHODS = [
@@ -147,6 +151,51 @@ db.exec(`
     station TEXT NOT NULL DEFAULT 'ESPRESSO' CHECK (station IN ('ESPRESSO', 'COLD_BAR', 'BAKERY', 'NONE')),
     is_pinned INTEGER NOT NULL DEFAULT 0 CHECK (is_pinned IN (0, 1)),
     is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
+  );
+
+  CREATE TABLE IF NOT EXISTS ingredients (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sku TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    unit TEXT NOT NULL CHECK (unit IN ('ml', 'g', 'unit')),
+    location TEXT NOT NULL DEFAULT 'BAR' CHECK (location IN ('BAR', 'BACKROOM')),
+    stock_qty REAL NOT NULL DEFAULT 0,
+    reorder_level REAL NOT NULL DEFAULT 0,
+    unit_cost_usd_cents REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
+  );
+
+  CREATE TABLE IF NOT EXISTS product_recipes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    ingredient_id INTEGER NOT NULL REFERENCES ingredients(id) ON DELETE CASCADE,
+    qty_per_unit REAL NOT NULL CHECK (qty_per_unit > 0),
+    UNIQUE (product_id, ingredient_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS prep_batches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_code TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    ingredient_id INTEGER REFERENCES ingredients(id) ON DELETE SET NULL,
+    target_qty REAL NOT NULL CHECK (target_qty > 0),
+    remaining_qty REAL NOT NULL CHECK (remaining_qty >= 0),
+    unit TEXT NOT NULL DEFAULT 'ml' CHECK (unit IN ('ml', 'g', 'unit')),
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'DEPLETED', 'EXPIRED')),
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
+  );
+
+  CREATE TABLE IF NOT EXISTS waste_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER REFERENCES products(id) ON DELETE SET NULL,
+    ingredient_id INTEGER REFERENCES ingredients(id) ON DELETE SET NULL,
+    quantity REAL NOT NULL CHECK (quantity > 0),
+    unit TEXT NOT NULL DEFAULT 'unit',
+    reason_code TEXT NOT NULL CHECK (reason_code IN ('SPILL', 'REMAKE', 'EXPIRED', 'DAMAGED', 'OTHER')),
+    note TEXT NOT NULL DEFAULT '',
+    logged_by INTEGER REFERENCES users(id),
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
   );
 
@@ -323,7 +372,6 @@ db.exec(`
   );
 `);
 
-// Safe migrations for existing pos.db files
 ensureColumn('categories', 'default_station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
 ensureColumn('products', 'station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
 ensureColumn('products', 'is_pinned', 'INTEGER NOT NULL DEFAULT 0');
@@ -373,6 +421,21 @@ function writeAudit(actorId, action, entityType, entityId, detail = '') {
     INSERT INTO audit_logs (action, entity_type, entity_id, detail, actor_id)
     VALUES (?, ?, ?, ?, ?)
   `).run(action, entityType, String(entityId), detail, actorId || null);
+}
+
+const existingIngredients = db.prepare('SELECT COUNT(*) AS count FROM ingredients').get();
+if (!existingIngredients || existingIngredients.count === 0) {
+  const ins = db.prepare(`
+    INSERT INTO ingredients (sku, name, unit, location, stock_qty, reorder_level, unit_cost_usd_cents)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  [
+    ['ING-BEAN', 'House Espresso Beans', 'g', 'BAR', 5000, 1000, 3],
+    ['ING-MILK', 'Whole Milk', 'ml', 'BAR', 12000, 3000, 0.25],
+    ['ING-OAT', 'Oat Milk', 'ml', 'BAR', 6000, 1500, 0.45],
+    ['ING-CUP', '12oz Cups', 'unit', 'BACKROOM', 250, 60, 12],
+    ['ING-LID', 'Sip Lids', 'unit', 'BACKROOM', 250, 60, 4]
+  ].forEach(r => ins.run(...r));
 }
 
 const seedGroups = [
@@ -458,18 +521,14 @@ function getSessionUser(req) {
   if (!token) return null;
   return db.prepare(`
     SELECT u.id, u.username, u.full_name, u.role, u.approval_status
-    FROM sessions s
-    JOIN users u ON u.id = s.user_id
-    WHERE s.token = ?
+    FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?
   `).get(token);
 }
 
 function requireAuth(req, res, next) {
   const user = getSessionUser(req);
   if (!user) return res.status(401).json({ error: 'Authentication required.' });
-  if (user.approval_status !== 'APPROVED') {
-    return res.status(403).json({ error: 'Account is not approved.' });
-  }
+  if (user.approval_status !== 'APPROVED') return res.status(403).json({ error: 'Account is not approved.' });
   req.user = user;
   next();
 }
@@ -477,39 +536,29 @@ function requireAuth(req, res, next) {
 function getOpenShift() {
   return db.prepare(`
     SELECT s.*, u.full_name AS opened_by_name
-    FROM shifts s
-    JOIN users u ON u.id = s.opened_by
-    WHERE s.status = 'OPEN'
-    ORDER BY s.id DESC LIMIT 1
+    FROM shifts s JOIN users u ON u.id = s.opened_by
+    WHERE s.status = 'OPEN' ORDER BY s.id DESC LIMIT 1
   `).get();
 }
 
 function computeShiftSummary(shiftId) {
   const shift = db.prepare('SELECT * FROM shifts WHERE id = ?').get(shiftId);
   if (!shift) return null;
-
   const salesAgg = db.prepare(`
-    SELECT
-      COUNT(*) AS completed_count,
+    SELECT COUNT(*) AS completed_count,
       COALESCE(SUM(total_usd_cents), 0) AS completed_sales_usd_cents,
       COALESCE(SUM(tip_usd_cents), 0) AS tips_usd_cents
-    FROM sales
-    WHERE shift_id = ? AND status = 'COMPLETED'
+    FROM sales WHERE shift_id = ? AND status = 'COMPLETED'
   `).get(shiftId);
-
   const cashAgg = db.prepare(`
     SELECT COALESCE(SUM(sp.amount_usd_cents), 0) AS cash_paid_usd_cents
-    FROM sale_payments sp
-    JOIN sales s ON s.id = sp.sale_id
+    FROM sale_payments sp JOIN sales s ON s.id = sp.sale_id
     WHERE s.shift_id = ? AND s.status = 'COMPLETED' AND sp.method = 'CASH'
   `).get(shiftId);
-
   const voidAgg = db.prepare(`
     SELECT COUNT(*) AS voided_count, COALESCE(SUM(total_usd_cents), 0) AS voided_usd_cents
-    FROM sales
-    WHERE shift_id = ? AND status = 'VOIDED'
+    FROM sales WHERE shift_id = ? AND status = 'VOIDED'
   `).get(shiftId);
-
   const expectedCash =
     Number(shift.opening_float_usd_cents || 0) +
     Number(cashAgg.cash_paid_usd_cents || 0) -
@@ -530,13 +579,16 @@ function computeShiftSummary(shiftId) {
 
 app.get('/api/health', (req, res) => {
   const openShift = getOpenShift();
+  const lowStockCount = db.prepare('SELECT COUNT(*) AS c FROM ingredients WHERE stock_qty <= reorder_level').get().c;
   res.json({
     ok: true,
     businessName: getCurrentBusinessName(),
     date: getShopDateString(),
     permissionsCount: ALL_PERMISSIONS.length,
     voidReasonCodes: VOID_REASON_CODES,
+    wasteReasonCodes: WASTE_REASON_CODES,
     paymentMethods: PAYMENT_METHODS,
+    lowStockIngredientsCount: Number(lowStockCount || 0),
     openShift: openShift ? computeShiftSummary(openShift.id) : null
   });
 });
@@ -544,58 +596,44 @@ app.get('/api/health', (req, res) => {
 app.post('/api/auth/login', (req, res) => {
   const { username, password } = req.body || {};
   const user = db.prepare('SELECT * FROM users WHERE username = ?').get(String(username || '').trim());
-  if (!user || !verifyPassword(String(password || ''), user.password_hash)) {
-    return res.status(401).json({ error: 'Invalid username or password.' });
-  }
-  if (user.approval_status !== 'APPROVED') {
-    return res.status(403).json({ error: `Account status is ${user.approval_status}.` });
-  }
+  if (!user || !verifyPassword(String(password || ''), user.password_hash)) return res.status(401).json({ error: 'Invalid username or password.' });
+  if (user.approval_status !== 'APPROVED') return res.status(403).json({ error: `Account status is ${user.approval_status}.` });
   const token = crypto.randomBytes(32).toString('hex');
   db.prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)').run(token, user.id);
-  res.json({
-    token,
-    user: { id: user.id, username: user.username, full_name: user.full_name, role: user.role }
-  });
+  res.json({ token, user: { id: user.id, username: user.username, full_name: user.full_name, role: user.role } });
 });
 
-app.get('/api/currencies', (req, res) => {
-  res.json({ currencies: db.prepare('SELECT * FROM currencies ORDER BY code').all() });
-});
+app.get('/api/currencies', (req, res) => res.json({ currencies: db.prepare('SELECT * FROM currencies ORDER BY code').all() }));
 
 app.get('/api/modifiers', (req, res) => {
   const groups = db.prepare('SELECT * FROM modifier_groups ORDER BY sort_order, id').all();
   const options = db.prepare('SELECT * FROM modifier_options WHERE is_active = 1 ORDER BY id').all();
   const upsells = db.prepare('SELECT * FROM upsell_rules WHERE is_active = 1 ORDER BY id').all();
-  res.json({
-    groups: groups.map(g => ({ ...g, options: options.filter(o => o.group_id === g.id) })),
-    upsells
-  });
+  res.json({ groups: groups.map(g => ({ ...g, options: options.filter(o => o.group_id === g.id) })), upsells });
 });
 
 app.get('/api/products', (req, res) => {
-  res.json({ products: db.prepare('SELECT * FROM products WHERE is_active = 1 ORDER BY is_pinned DESC, name ASC').all() });
+  const products = db.prepare('SELECT * FROM products WHERE is_active = 1 ORDER BY is_pinned DESC, name ASC').all();
+  const recipes = db.prepare(`
+    SELECT pr.*, i.name AS ingredient_name, i.unit
+    FROM product_recipes pr JOIN ingredients i ON i.id = pr.ingredient_id
+  `).all();
+  res.json({
+    products: products.map(p => ({ ...p, recipe: recipes.filter(r => r.product_id === p.id) }))
+  });
 });
 
 app.post('/api/products', requireAuth, requireManagerPin, (req, res) => {
-  const {
-    sku, name, price_usd_cents = 0, cost_usd_cents = 0,
-    stock_quantity = 0, station = 'ESPRESSO', is_pinned = false
-  } = req.body || {};
+  const { sku, name, price_usd_cents = 0, cost_usd_cents = 0, stock_quantity = 0, station = 'ESPRESSO', is_pinned = false } = req.body || {};
   if (!sku || !name) return res.status(400).json({ error: 'sku and name are required.' });
-
-  const normalizedStation = ['ESPRESSO', 'COLD_BAR', 'BAKERY', 'NONE'].includes(String(station).toUpperCase())
-    ? String(station).toUpperCase() : 'ESPRESSO';
-
+  const normalizedStation = ['ESPRESSO', 'COLD_BAR', 'BAKERY', 'NONE'].includes(String(station).toUpperCase()) ? String(station).toUpperCase() : 'ESPRESSO';
   const created = runInTransaction(() => {
     const info = db.prepare(`
       INSERT INTO products (sku, name, price_usd_cents, cost_usd_cents, stock_quantity, station, is_pinned)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(String(sku).trim(), String(name).trim(), Number(price_usd_cents), Number(cost_usd_cents), Number(stock_quantity), normalizedStation, is_pinned ? 1 : 0);
     const productId = Number(info.lastInsertRowid);
-    db.prepare(`
-      INSERT INTO inventory_movements (product_id, quantity_delta, reason, note)
-      VALUES (?, ?, 'INITIAL', 'Initial stock')
-    `).run(productId, Number(stock_quantity));
+    db.prepare(`INSERT INTO inventory_movements (product_id, quantity_delta, reason, note) VALUES (?, ?, 'INITIAL', 'Initial stock')`).run(productId, Number(stock_quantity));
     writeAudit(req.user.id, 'PRODUCT_CREATE', 'product', productId, `${sku} - ${name}`);
     return db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
   });
@@ -611,6 +649,121 @@ app.patch('/api/products/:id/pin', requireAuth, (req, res) => {
   res.json({ product: db.prepare('SELECT * FROM products WHERE id = ?').get(id) });
 });
 
+// Phase 3: Ingredients, BOM Recipes, Prep Batches & Waste Logs
+app.get('/api/inventory/overview', requireAuth, (req, res) => {
+  const ingredients = db.prepare('SELECT * FROM ingredients ORDER BY location, name').all();
+  const batches = db.prepare(`
+    SELECT pb.*, i.name AS ingredient_name
+    FROM prep_batches pb LEFT JOIN ingredients i ON i.id = pb.ingredient_id
+    ORDER BY pb.id DESC LIMIT 25
+  `).all();
+  const waste = db.prepare(`
+    SELECT w.*, p.name AS product_name, i.name AS ingredient_name
+    FROM waste_logs w
+    LEFT JOIN products p ON p.id = w.product_id
+    LEFT JOIN ingredients i ON i.id = w.ingredient_id
+    ORDER BY w.id DESC LIMIT 30
+  `).all();
+  res.json({
+    ingredients,
+    lowStock: ingredients.filter(i => Number(i.stock_qty) <= Number(i.reorder_level)),
+    batches,
+    waste,
+    wasteReasonCodes: WASTE_REASON_CODES
+  });
+});
+
+app.post('/api/inventory/ingredients', requireAuth, requireManagerPin, (req, res) => {
+  const { sku, name, unit = 'ml', location = 'BAR', stock_qty = 0, reorder_level = 0, unit_cost_usd_cents = 0 } = req.body || {};
+  if (!sku || !name) return res.status(400).json({ error: 'sku and name are required.' });
+  const normUnit = ['ml', 'g', 'unit'].includes(unit) ? unit : 'ml';
+  const normLoc = location === 'BACKROOM' ? 'BACKROOM' : 'BAR';
+  const info = db.prepare(`
+    INSERT INTO ingredients (sku, name, unit, location, stock_qty, reorder_level, unit_cost_usd_cents)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(String(sku).trim(), String(name).trim(), normUnit, normLoc, Number(stock_qty), Number(reorder_level), Number(unit_cost_usd_cents));
+  const id = Number(info.lastInsertRowid);
+  writeAudit(req.user.id, 'INGREDIENT_CREATE', 'ingredient', id, `${sku} ${name}`);
+  res.status(201).json({ ingredient: db.prepare('SELECT * FROM ingredients WHERE id = ?').get(id) });
+});
+
+app.post('/api/inventory/ingredients/:id/restock', requireAuth, (req, res) => {
+  const id = Number(req.params.id);
+  const qty = Number(req.body?.qty_delta || 0);
+  if (!qty) return res.status(400).json({ error: 'qty_delta must be non-zero.' });
+  const ing = db.prepare('SELECT * FROM ingredients WHERE id = ?').get(id);
+  if (!ing) return res.status(404).json({ error: 'Ingredient not found.' });
+  const nextQty = Math.max(0, Number(ing.stock_qty) + qty);
+  db.prepare("UPDATE ingredients SET stock_qty = ?, updated_at = datetime('now', '+7 hours') WHERE id = ?").run(nextQty, id);
+  writeAudit(req.user.id, 'INGREDIENT_RESTOCK', 'ingredient', id, `${ing.name} delta=${qty}`);
+  res.json({ ingredient: db.prepare('SELECT * FROM ingredients WHERE id = ?').get(id) });
+});
+
+app.post('/api/inventory/recipes', requireAuth, requireManagerPin, (req, res) => {
+  const { product_id, ingredient_id, qty_per_unit } = req.body || {};
+  if (!product_id || !ingredient_id || Number(qty_per_unit) <= 0) {
+    return res.status(400).json({ error: 'product_id, ingredient_id, and positive qty_per_unit are required.' });
+  }
+  db.prepare(`
+    INSERT INTO product_recipes (product_id, ingredient_id, qty_per_unit)
+    VALUES (?, ?, ?)
+    ON CONFLICT(product_id, ingredient_id) DO UPDATE SET qty_per_unit = excluded.qty_per_unit
+  `).run(Number(product_id), Number(ingredient_id), Number(qty_per_unit));
+  writeAudit(req.user.id, 'RECIPE_SET', 'product_recipe', product_id, `ing=${ingredient_id} qty=${qty_per_unit}`);
+  res.json({ ok: true });
+});
+
+app.post('/api/inventory/batches', requireAuth, (req, res) => {
+  const { name, ingredient_id = null, target_qty, unit = 'ml' } = req.body || {};
+  const qty = Number(target_qty || 0);
+  if (!name || qty <= 0) return res.status(400).json({ error: 'name and positive target_qty are required.' });
+  const code = `BCH-${getShopCompactDateString()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const normUnit = ['ml', 'g', 'unit'].includes(unit) ? unit : 'ml';
+  const info = db.prepare(`
+    INSERT INTO prep_batches (batch_code, name, ingredient_id, target_qty, remaining_qty, unit, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(code, String(name).trim(), ingredient_id ? Number(ingredient_id) : null, qty, qty, normUnit, req.user.id);
+  writeAudit(req.user.id, 'BATCH_CREATE', 'prep_batch', info.lastInsertRowid, `${code} ${name}`);
+  res.status(201).json({ batch: db.prepare('SELECT * FROM prep_batches WHERE id = ?').get(info.lastInsertRowid) });
+});
+
+app.patch('/api/inventory/batches/:id', requireAuth, (req, res) => {
+  const id = Number(req.params.id);
+  const batch = db.prepare('SELECT * FROM prep_batches WHERE id = ?').get(id);
+  if (!batch) return res.status(404).json({ error: 'Batch not found.' });
+  const remaining = req.body?.remaining_qty !== undefined ? Math.max(0, Number(req.body.remaining_qty)) : Number(batch.remaining_qty);
+  const status = ['ACTIVE', 'DEPLETED', 'EXPIRED'].includes(String(req.body?.status || '').toUpperCase())
+    ? String(req.body.status).toUpperCase() : (remaining <= 0 ? 'DEPLETED' : batch.status);
+  db.prepare('UPDATE prep_batches SET remaining_qty = ?, status = ? WHERE id = ?').run(remaining, status, id);
+  res.json({ batch: db.prepare('SELECT * FROM prep_batches WHERE id = ?').get(id) });
+});
+
+app.post('/api/inventory/waste', requireAuth, (req, res) => {
+  const { product_id = null, ingredient_id = null, quantity, unit = 'unit', reason_code = 'SPILL', note = '' } = req.body || {};
+  const qty = Number(quantity || 0);
+  const normReason = WASTE_REASON_CODES.includes(String(reason_code).toUpperCase()) ? String(reason_code).toUpperCase() : 'SPILL';
+  if (qty <= 0) return res.status(400).json({ error: 'Positive quantity is required.' });
+
+  const created = runInTransaction(() => {
+    let resolvedUnit = unit;
+    if (ingredient_id) {
+      const ing = db.prepare('SELECT * FROM ingredients WHERE id = ?').get(Number(ingredient_id));
+      if (ing) {
+        resolvedUnit = ing.unit;
+        const nextQty = Math.max(0, Number(ing.stock_qty) - qty);
+        db.prepare("UPDATE ingredients SET stock_qty = ?, updated_at = datetime('now', '+7 hours') WHERE id = ?").run(nextQty, ing.id);
+      }
+    }
+    const info = db.prepare(`
+      INSERT INTO waste_logs (product_id, ingredient_id, quantity, unit, reason_code, note, logged_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(product_id ? Number(product_id) : null, ingredient_id ? Number(ingredient_id) : null, qty, resolvedUnit, normReason, String(note || '').trim(), req.user.id);
+    writeAudit(req.user.id, 'WASTE_LOG', 'waste_log', info.lastInsertRowid, `${normReason} qty=${qty} ${resolvedUnit}`);
+    return db.prepare('SELECT * FROM waste_logs WHERE id = ?').get(info.lastInsertRowid);
+  });
+  res.status(201).json({ waste: created });
+});
+
 // Held orders & tabs
 app.get('/api/orders/held', requireAuth, (req, res) => {
   const rows = db.prepare('SELECT * FROM held_orders ORDER BY kind DESC, updated_at DESC, id DESC').all();
@@ -620,27 +773,19 @@ app.get('/api/orders/held', requireAuth, (req, res) => {
 app.post('/api/orders/held', requireAuth, (req, res) => {
   const { id, label, kind = 'HOLD', order_type = 'TAKEAWAY', table_label = '', currency_code = 'USD', reusable_cup = false, items = [] } = req.body || {};
   if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'Cart is empty.' });
-
   const normalizedKind = String(kind).toUpperCase() === 'TAB' ? 'TAB' : 'HOLD';
   const normalizedOrderType = String(order_type).toUpperCase() === 'DINE_IN' ? 'DINE_IN' : 'TAKEAWAY';
   const cleanTable = String(table_label || '').trim();
   const cleanLabel = String(label || '').trim() || (cleanTable ? `Table ${cleanTable}` : `Order #${Date.now().toString().slice(-4)}`);
   const payloadJson = JSON.stringify({ items });
-
   if (id && db.prepare('SELECT id FROM held_orders WHERE id = ?').get(Number(id))) {
-    db.prepare(`
-      UPDATE held_orders
-      SET label = ?, kind = ?, order_type = ?, table_label = ?, currency_code = ?, reusable_cup = ?, payload_json = ?, updated_at = datetime('now', '+7 hours')
-      WHERE id = ?
-    `).run(cleanLabel, normalizedKind, normalizedOrderType, cleanTable, String(currency_code).toUpperCase(), reusable_cup ? 1 : 0, payloadJson, Number(id));
+    db.prepare(`UPDATE held_orders SET label = ?, kind = ?, order_type = ?, table_label = ?, currency_code = ?, reusable_cup = ?, payload_json = ?, updated_at = datetime('now', '+7 hours') WHERE id = ?`)
+      .run(cleanLabel, normalizedKind, normalizedOrderType, cleanTable, String(currency_code).toUpperCase(), reusable_cup ? 1 : 0, payloadJson, Number(id));
     const row = db.prepare('SELECT * FROM held_orders WHERE id = ?').get(Number(id));
     return res.json({ order: { ...row, payload: JSON.parse(row.payload_json) } });
   }
-
-  const info = db.prepare(`
-    INSERT INTO held_orders (label, kind, order_type, table_label, currency_code, reusable_cup, payload_json, created_by)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(cleanLabel, normalizedKind, normalizedOrderType, cleanTable, String(currency_code).toUpperCase(), reusable_cup ? 1 : 0, payloadJson, req.user.id);
+  const info = db.prepare(`INSERT INTO held_orders (label, kind, order_type, table_label, currency_code, reusable_cup, payload_json, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(cleanLabel, normalizedKind, normalizedOrderType, cleanTable, String(currency_code).toUpperCase(), reusable_cup ? 1 : 0, payloadJson, req.user.id);
   const row = db.prepare('SELECT * FROM held_orders WHERE id = ?').get(Number(info.lastInsertRowid));
   res.status(201).json({ order: { ...row, payload: JSON.parse(row.payload_json) } });
 });
@@ -673,9 +818,7 @@ app.post('/api/shifts/cash-event', requireAuth, (req, res) => {
   const eventType = String(req.body?.event_type || '').toUpperCase();
   const amount = Math.round(Number(req.body?.amount_usd_cents || 0));
   const reason = String(req.body?.reason || '').trim();
-  if (!['DROP', 'PAID_OUT'].includes(eventType) || amount <= 0) {
-    return res.status(400).json({ error: 'Valid event_type and positive amount_usd_cents are required.' });
-  }
+  if (!['DROP', 'PAID_OUT'].includes(eventType) || amount <= 0) return res.status(400).json({ error: 'Valid event_type and positive amount_usd_cents are required.' });
   runInTransaction(() => {
     db.prepare('INSERT INTO shift_cash_events (shift_id, event_type, amount_usd_cents, reason, created_by) VALUES (?, ?, ?, ?, ?)').run(openShift.id, eventType, amount, reason, req.user.id);
     const col = eventType === 'DROP' ? 'cash_drops_usd_cents' : 'paid_outs_usd_cents';
@@ -690,58 +833,30 @@ app.post('/api/shifts/close', requireAuth, requireManagerPin, (req, res) => {
   if (!openShift) return res.status(400).json({ error: 'No open shift to close.' });
   const countedCash = Math.max(0, Math.round(Number(req.body?.counted_cash_usd_cents || 0)));
   const varianceNote = String(req.body?.variance_note || '').trim();
-
   const closed = runInTransaction(() => {
     const summary = computeShiftSummary(openShift.id);
     const variance = countedCash - summary.expected_cash_usd_cents;
-    db.prepare(`
-      UPDATE shifts
-      SET status = 'CLOSED', closed_by = ?, expected_cash_usd_cents = ?, counted_cash_usd_cents = ?,
-          variance_usd_cents = ?, variance_note = ?, closed_at = datetime('now', '+7 hours')
-      WHERE id = ?
-    `).run(req.user.id, summary.expected_cash_usd_cents, countedCash, variance, varianceNote, openShift.id);
+    db.prepare(`UPDATE shifts SET status = 'CLOSED', closed_by = ?, expected_cash_usd_cents = ?, counted_cash_usd_cents = ?, variance_usd_cents = ?, variance_note = ?, closed_at = datetime('now', '+7 hours') WHERE id = ?`)
+      .run(req.user.id, summary.expected_cash_usd_cents, countedCash, variance, varianceNote, openShift.id);
     writeAudit(req.user.id, 'SHIFT_CLOSE', 'shift', openShift.id, `counted=${countedCash} variance=${variance}`);
     return computeShiftSummary(openShift.id);
   });
   res.json({ shift: closed });
 });
 
-// Receipts & Voids
+// Receipts & Voids (with BOM stock restoration)
 app.get('/api/receipts', requireAuth, (req, res) => {
-  const rows = db.prepare(`
-    SELECT s.*, u.full_name AS cashier_name
-    FROM sales s LEFT JOIN users u ON u.id = s.cashier_id
-    ORDER BY s.id DESC LIMIT 50
-  `).all();
+  const rows = db.prepare(`SELECT s.*, u.full_name AS cashier_name FROM sales s LEFT JOIN users u ON u.id = s.cashier_id ORDER BY s.id DESC LIMIT 50`).all();
   res.json({ receipts: rows, voidReasonCodes: VOID_REASON_CODES });
 });
 
 app.get('/api/receipts/:receiptNumber', (req, res) => {
-  const sale = db.prepare(`
-    SELECT s.*, u.full_name AS cashier_name
-    FROM sales s LEFT JOIN users u ON u.id = s.cashier_id
-    WHERE s.receipt_number = ?
-  `).get(req.params.receiptNumber);
+  const sale = db.prepare(`SELECT s.*, u.full_name AS cashier_name FROM sales s LEFT JOIN users u ON u.id = s.cashier_id WHERE s.receipt_number = ?`).get(req.params.receiptNumber);
   if (!sale) return res.status(404).json({ error: 'Receipt not found.' });
-
-  const items = db.prepare(`
-    SELECT si.*, p.name AS product_name, p.sku
-    FROM sale_items si JOIN products p ON p.id = si.product_id
-    WHERE si.sale_id = ?
-  `).all(sale.id);
-  const mods = db.prepare(`
-    SELECT sim.sale_item_id, sim.modifier_name, sim.price_delta_usd_cents
-    FROM sale_item_modifiers sim JOIN sale_items si ON si.id = sim.sale_item_id
-    WHERE si.sale_id = ?
-  `).all(sale.id);
+  const items = db.prepare(`SELECT si.*, p.name AS product_name, p.sku FROM sale_items si JOIN products p ON p.id = si.product_id WHERE si.sale_id = ?`).all(sale.id);
+  const mods = db.prepare(`SELECT sim.sale_item_id, sim.modifier_name, sim.price_delta_usd_cents FROM sale_item_modifiers sim JOIN sale_items si ON si.id = sim.sale_item_id WHERE si.sale_id = ?`).all(sale.id);
   const payments = db.prepare('SELECT * FROM sale_payments WHERE sale_id = ? ORDER BY id').all(sale.id);
-
-  res.json({
-    businessName: getCurrentBusinessName(),
-    sale,
-    payments,
-    items: items.map(it => ({ ...it, modifiers: mods.filter(m => m.sale_item_id === it.id) }))
-  });
+  res.json({ businessName: getCurrentBusinessName(), sale, payments, items: items.map(it => ({ ...it, modifiers: mods.filter(m => m.sale_item_id === it.id) })) });
 });
 
 app.patch('/api/sales/:id/verify-payment', requireAuth, (req, res) => {
@@ -757,60 +872,48 @@ app.post('/api/sales/:id/void', requireAuth, requireManagerPin, (req, res) => {
   const reasonCode = String(req.body?.reason_code || '').toUpperCase();
   const note = String(req.body?.note || '').trim();
   if (!VOID_REASON_CODES.includes(reasonCode)) return res.status(400).json({ error: 'Valid void reason_code is required.' });
+  const getRecipe = db.prepare('SELECT ingredient_id, qty_per_unit FROM product_recipes WHERE product_id = ?');
 
   const updated = runInTransaction(() => {
     const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(saleId);
     if (!sale) throw new Error('Sale not found.');
     if (sale.status !== 'COMPLETED') throw new Error(`Sale is already ${sale.status}.`);
-
     const items = db.prepare('SELECT * FROM sale_items WHERE sale_id = ?').all(saleId);
     for (const item of items) {
       db.prepare('UPDATE products SET stock_quantity = stock_quantity + ? WHERE id = ?').run(item.quantity, item.product_id);
-      db.prepare(`
-        INSERT INTO inventory_movements (product_id, quantity_delta, reason, reference_sale_id, note)
-        VALUES (?, ?, 'VOID', ?, ?)
-      `).run(item.product_id, item.quantity, saleId, `${sale.receipt_number} (${reasonCode})`);
+      db.prepare(`INSERT INTO inventory_movements (product_id, quantity_delta, reason, reference_sale_id, note) VALUES (?, ?, 'VOID', ?, ?)`).run(item.product_id, item.quantity, saleId, `${sale.receipt_number} (${reasonCode})`);
+      for (const r of getRecipe.all(item.product_id)) {
+        db.prepare("UPDATE ingredients SET stock_qty = stock_qty + ?, updated_at = datetime('now', '+7 hours') WHERE id = ?")
+          .run(Number(r.qty_per_unit) * item.quantity, r.ingredient_id);
+      }
     }
-    db.prepare(`
-      UPDATE sales
-      SET status = 'VOIDED', void_reason_code = ?, void_note = ?, voided_by = ?, voided_at = datetime('now', '+7 hours')
-      WHERE id = ?
-    `).run(reasonCode, note, req.user.id, saleId);
+    db.prepare(`UPDATE sales SET status = 'VOIDED', void_reason_code = ?, void_note = ?, voided_by = ?, voided_at = datetime('now', '+7 hours') WHERE id = ?`).run(reasonCode, note, req.user.id, saleId);
     writeAudit(req.user.id, 'SALE_VOID', 'sale', saleId, `${sale.receipt_number} ${reasonCode} ${note}`);
     return db.prepare('SELECT * FROM sales WHERE id = ?').get(saleId);
   });
   res.json({ sale: updated });
 });
 
-// Checkout with tips & split tenders
+// Checkout with BOM recipe deduction, tips & split tenders
 app.post('/api/sales', requireAuth, (req, res) => {
-  const {
-    currency_code = 'USD',
-    order_type = 'TAKEAWAY',
-    table_label = '',
-    reusable_cup = false,
-    tip_usd_cents = 0,
-    payments = [],
-    held_order_id = null,
-    items = []
-  } = req.body || {};
-
+  const { currency_code = 'USD', order_type = 'TAKEAWAY', table_label = '', reusable_cup = false, tip_usd_cents = 0, payments = [], held_order_id = null, items = [] } = req.body || {};
   const normalizedOrderType = String(order_type).toUpperCase() === 'DINE_IN' ? 'DINE_IN' : 'TAKEAWAY';
   const cleanTableLabel = normalizedOrderType === 'DINE_IN' ? String(table_label || '').trim() : '';
   const hasReusableCup = Boolean(reusable_cup);
   const tipCents = Math.max(0, Math.round(Number(tip_usd_cents || 0)));
-
   if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'At least one item is required.' });
 
   const openShift = getOpenShift();
   const cupRule = db.prepare("SELECT discount_usd_cents FROM upsell_rules WHERE rule_type = 'REUSABLE_CUP' AND is_active = 1 LIMIT 1").get();
   const cupDiscountCents = hasReusableCup && cupRule ? Math.abs(Number(cupRule.discount_usd_cents || 25)) : 0;
   const findOption = db.prepare('SELECT * FROM modifier_options WHERE id = ? AND is_active = 1');
+  const getRecipe = db.prepare('SELECT ingredient_id, qty_per_unit FROM product_recipes WHERE product_id = ?');
 
   const result = runInTransaction(() => {
     let subtotalUsdCents = 0;
     const normalizedItems = [];
     const ticketsByStation = new Map();
+    const ingredientDeductions = new Map();
 
     for (const item of items) {
       const product = db.prepare('SELECT * FROM products WHERE id = ? AND is_active = 1').get(item.product_id);
@@ -834,6 +937,11 @@ app.post('/api/sales', requireAuth, (req, res) => {
 
       subtotalUsdCents += (product.price_usd_cents + modDeltaPerUnit) * qty;
       normalizedItems.push({ product, qty, modDeltaPerUnit, selectedMods, routedStation });
+
+      for (const r of getRecipe.all(product.id)) {
+        const cur = ingredientDeductions.get(r.ingredient_id) || 0;
+        ingredientDeductions.set(r.ingredient_id, cur + Number(r.qty_per_unit) * qty);
+      }
 
       const ticketStation = routedStation === 'NONE' ? 'ESPRESSO' : routedStation;
       if (!ticketsByStation.has(ticketStation)) ticketsByStation.set(ticketStation, []);
@@ -862,51 +970,33 @@ app.post('/api/sales', requireAuth, (req, res) => {
     const receiptNumber = nextSequentialReceiptNumber();
 
     const saleInfo = db.prepare(`
-      INSERT INTO sales (
-        receipt_number, shift_id, cashier_id, currency_code, order_type, table_label,
-        reusable_cup, subtotal_usd_cents, discount_usd_cents, tip_usd_cents, total_usd_cents, payment_status
-      )
+      INSERT INTO sales (receipt_number, shift_id, cashier_id, currency_code, order_type, table_label, reusable_cup, subtotal_usd_cents, discount_usd_cents, tip_usd_cents, total_usd_cents, payment_status)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      receiptNumber, openShift ? openShift.id : null, req.user.id,
-      String(currency_code).toUpperCase(), normalizedOrderType, cleanTableLabel,
-      hasReusableCup ? 1 : 0, subtotalUsdCents, discountUsdCents, tipCents, totalUsdCents, paymentStatus
-    );
+    `).run(receiptNumber, openShift ? openShift.id : null, req.user.id, String(currency_code).toUpperCase(), normalizedOrderType, cleanTableLabel, hasReusableCup ? 1 : 0, subtotalUsdCents, discountUsdCents, tipCents, totalUsdCents, paymentStatus);
     const saleId = Number(saleInfo.lastInsertRowid);
 
-    const insertPayment = db.prepare(`
-      INSERT INTO sale_payments (sale_id, method, amount_usd_cents, reference_code, verified)
-      VALUES (?, ?, ?, ?, ?)
-    `);
-    for (const p of normalizedPayments) {
-      insertPayment.run(saleId, p.method, p.amount_usd_cents, p.reference_code, p.verified);
-    }
+    const insertPayment = db.prepare(`INSERT INTO sale_payments (sale_id, method, amount_usd_cents, reference_code, verified) VALUES (?, ?, ?, ?, ?)`);
+    for (const p of normalizedPayments) insertPayment.run(saleId, p.method, p.amount_usd_cents, p.reference_code, p.verified);
 
-    const insertSaleItemMod = db.prepare(`
-      INSERT INTO sale_item_modifiers (sale_item_id, modifier_option_id, modifier_name, price_delta_usd_cents)
-      VALUES (?, ?, ?, ?)
-    `);
+    const insertSaleItemMod = db.prepare(`INSERT INTO sale_item_modifiers (sale_item_id, modifier_option_id, modifier_name, price_delta_usd_cents) VALUES (?, ?, ?, ?)`);
     for (const entry of normalizedItems) {
-      const itemInfo = db.prepare(`
-        INSERT INTO sale_items (sale_id, product_id, quantity, unit_price_usd_cents, modifiers_price_usd_cents, station)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(saleId, entry.product.id, entry.qty, entry.product.price_usd_cents, entry.modDeltaPerUnit, entry.routedStation);
+      const itemInfo = db.prepare(`INSERT INTO sale_items (sale_id, product_id, quantity, unit_price_usd_cents, modifiers_price_usd_cents, station) VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(saleId, entry.product.id, entry.qty, entry.product.price_usd_cents, entry.modDeltaPerUnit, entry.routedStation);
       const saleItemId = Number(itemInfo.lastInsertRowid);
       for (const mod of entry.selectedMods) insertSaleItemMod.run(saleItemId, mod.id, mod.name, mod.price_delta_usd_cents);
       db.prepare('UPDATE products SET stock_quantity = stock_quantity - ? WHERE id = ?').run(entry.qty, entry.product.id);
-      db.prepare(`
-        INSERT INTO inventory_movements (product_id, quantity_delta, reason, reference_sale_id, note)
-        VALUES (?, ?, 'SALE', ?, ?)
-      `).run(entry.product.id, -entry.qty, saleId, receiptNumber);
+      db.prepare(`INSERT INTO inventory_movements (product_id, quantity_delta, reason, reference_sale_id, note) VALUES (?, ?, 'SALE', ?, ?)`).run(entry.product.id, -entry.qty, saleId, receiptNumber);
+    }
+
+    for (const [ingId, deductQty] of ingredientDeductions.entries()) {
+      db.prepare("UPDATE ingredients SET stock_qty = MAX(0, stock_qty - ?), updated_at = datetime('now', '+7 hours') WHERE id = ?").run(deductQty, ingId);
     }
 
     const tickets = [];
     for (const [station, ticketItems] of ticketsByStation.entries()) {
       const ticketNumber = `KDS-${station.slice(0, 3)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-      db.prepare(`
-        INSERT INTO kitchen_tickets (sale_id, receipt_number, ticket_number, station, order_type, table_label, items_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(saleId, receiptNumber, ticketNumber, station, normalizedOrderType, cleanTableLabel, JSON.stringify(ticketItems));
+      db.prepare(`INSERT INTO kitchen_tickets (sale_id, receipt_number, ticket_number, station, order_type, table_label, items_json) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(saleId, receiptNumber, ticketNumber, station, normalizedOrderType, cleanTableLabel, JSON.stringify(ticketItems));
       tickets.push({ ticket_number: ticketNumber, station, items: ticketItems });
     }
 

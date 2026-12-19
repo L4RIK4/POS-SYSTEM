@@ -6,128 +6,41 @@
   <title>Customer Display — Pastel Coffee POS</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
-<body class="customer-body">
-  <div class="customer-shell">
-    <header class="customer-header">
-      <div id="shopTitle">Welcome</div>
-      <div class="customer-badges">
-        <span id="orderTypeBadge" class="badge">TAKEAWAY</span>
-        <span id="currencyBadge" class="badge">USD</span>
+<body>
+  <header class="topbar">
+    <div class="brand">☕ Customer Display</div>
+    <div id="orderMeta" class="session-pill">Ready</div>
+  </header>
+  <main class="pos-layout" style="grid-template-columns: 1fr;">
+    <section class="catalog-panel">
+      <div id="itemsList" class="mod-groups"></div>
+      <div class="totals">
+        <div class="row"><span>Subtotal</span><strong id="sub">$0.00</strong></div>
+        <div class="row"><span>Discount</span><strong id="disc">-$0.00</strong></div>
+        <div class="row"><span>Tip</span><strong id="tip">$0.00</strong></div>
+        <div class="row"><span>Total</span><strong id="tot">$0.00</strong></div>
       </div>
-    </header>
-
-    <main class="customer-main">
-      <section class="customer-items-card">
-        <h2>Order Summary</h2>
-        <div id="customerItems" class="customer-items">
-          <div class="empty">Ready for your order.</div>
-        </div>
-      </section>
-
-      <aside class="customer-totals-card">
-        <div class="label">Total Due</div>
-        <div id="customerConvertedTotal" class="big-total">$ 0.00</div>
-        <div id="customerUsdTotal" class="sub-total">USD $0.00</div>
-        <div id="discountLine" class="sub-total hidden"></div>
-        <div id="receiptBanner" class="receipt-banner hidden"></div>
-      </aside>
-    </main>
-  </div>
-
+      <div id="lastReceipt" class="status-msg ok"></div>
+    </section>
+  </main>
   <script>
     const channel = 'BroadcastChannel' in window ? new BroadcastChannel('pos_customer_display') : null;
-
-    const el = {
-      shopTitle: document.getElementById('shopTitle'),
-      orderTypeBadge: document.getElementById('orderTypeBadge'),
-      currencyBadge: document.getElementById('currencyBadge'),
-      customerItems: document.getElementById('customerItems'),
-      customerConvertedTotal: document.getElementById('customerConvertedTotal'),
-      customerUsdTotal: document.getElementById('customerUsdTotal'),
-      discountLine: document.getElementById('discountLine'),
-      receiptBanner: document.getElementById('receiptBanner')
-    };
-
-    function formatConverted(usdCents, cur) {
-      const c = cur || { code: 'USD', symbol: '$', decimals: 2, rate_per_usd_unit: 100, cash_rounding_step: 1 };
-      const raw = (Number(usdCents || 0) / 100) * (Number(c.rate_per_usd_unit || 100) / 100);
-      const step = Number(c.cash_rounding_step || 1);
-      const rounded = c.decimals === 0 ? Math.round(raw / step) * step : raw;
-      return `${c.symbol} ${rounded.toLocaleString(undefined, {
-        minimumFractionDigits: c.decimals,
-        maximumFractionDigits: c.decimals
-      })}`;
+    function fmt(cents) { return `$${(Number(cents || 0) / 100).toFixed(2)}`; }
+    function render(p) {
+      if (!p) return;
+      document.getElementById('orderMeta').textContent = `${p.orderType || 'TAKEAWAY'}${p.tableLabel ? ` · ${p.tableLabel}` : ''}`;
+      document.getElementById('itemsList').innerHTML = (p.items || []).map(i =>
+        `<div class="cart-row"><div><strong>${i.quantity} × ${i.name}</strong>${i.modifiers?.length ? `<div class="mods">${i.modifiers.join(' · ')}</div>` : ''}</div><strong>${fmt(i.unit_usd_cents * i.quantity)}</strong></div>`
+      ).join('') || '<div class="empty">Welcome! Waiting for items.</div>';
+      document.getElementById('sub').textContent = fmt(p.subtotalUsdCents);
+      document.getElementById('disc').textContent = `-${fmt(p.discountUsdCents)}`;
+      document.getElementById('tip').textContent = fmt(p.tipUsdCents);
+      document.getElementById('tot').textContent = fmt(p.totalUsdCents);
+      document.getElementById('lastReceipt').textContent = p.lastReceipt ? `Last Receipt: ${p.lastReceipt.receipt_number} (${p.lastReceipt.payment_status})` : '';
     }
-
-    function renderDisplay(payload) {
-      if (!payload) return;
-      const cur = payload.currency || { code: 'USD' };
-      el.currencyBadge.textContent = cur.code;
-
-      const tabPart = payload.tabLabel ? ` · ${payload.tabLabel}` : '';
-      const orderType = payload.orderType === 'DINE_IN'
-        ? `DINE-IN${payload.tableLabel ? ` · ${payload.tableLabel}` : ''}${tabPart}`
-        : `TAKEAWAY${tabPart}`;
-      el.orderTypeBadge.textContent = orderType;
-
-      const items = payload.items || [];
-      if (!items.length) {
-        el.customerItems.innerHTML = '<div class="empty">Ready for your order.</div>';
-      } else {
-        el.customerItems.innerHTML = items.map(item => `
-          <div class="customer-row-block">
-            <div class="customer-row">
-              <span>${item.quantity} × ${item.name}</span>
-              <strong>${formatConverted((item.unit_usd_cents || 0) * item.quantity, cur)}</strong>
-            </div>
-            ${item.modifiers && item.modifiers.length
-              ? `<div class="customer-mods">${item.modifiers.join(' · ')}</div>`
-              : ''}
-          </div>
-        `).join('');
-      }
-
-      const totalCents = payload.totalUsdCents !== undefined
-        ? Number(payload.totalUsdCents)
-        : Number(payload.subtotalUsdCents || 0);
-      const discountCents = Number(payload.discountUsdCents || 0);
-
-      el.customerConvertedTotal.textContent = formatConverted(totalCents, cur);
-      el.customerUsdTotal.textContent = `USD $${(totalCents / 100).toFixed(2)}`;
-
-      if (discountCents > 0) {
-        el.discountLine.textContent = `Reusable Cup Discount: -$${(discountCents / 100).toFixed(2)}`;
-        el.discountLine.classList.remove('hidden');
-      } else {
-        el.discountLine.classList.add('hidden');
-      }
-
-      if (payload.lastReceipt && !items.length) {
-        el.receiptBanner.textContent = `Thank you! Receipt ${payload.lastReceipt.receipt_number}`;
-        el.receiptBanner.classList.remove('hidden');
-      } else {
-        el.receiptBanner.classList.add('hidden');
-      }
-    }
-
-    (async () => {
-      try {
-        const health = await fetch('/api/health').then(r => r.json());
-        if (health.businessName) el.shopTitle.textContent = `☕ ${health.businessName}`;
-      } catch (_) {}
-
-      try {
-        const saved = JSON.parse(localStorage.getItem('pos_customer_state') || 'null');
-        renderDisplay(saved);
-      } catch (_) {}
-    })();
-
-    channel?.addEventListener('message', (event) => renderDisplay(event.data));
-    window.addEventListener('storage', (event) => {
-      if (event.key === 'pos_customer_state' && event.newValue) {
-        renderDisplay(JSON.parse(event.newValue));
-      }
-    });
+    try { render(JSON.parse(localStorage.getItem('pos_customer_state') || 'null')); } catch (_) {}
+    channel?.addEventListener('message', (e) => render(e.data));
+    window.addEventListener('storage', (e) => { if (e.key === 'pos_customer_state' && e.newValue) render(JSON.parse(e.newValue)); });
   </script>
 </body>
 </html>

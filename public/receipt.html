@@ -7,8 +7,8 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body class="receipt-body">
-  <div class="receipt-paper" id="receiptPaper">
-    <div class="receipt-center">
+  <div class="card" id="receiptPaper" style="max-width: 420px; margin: 24px auto;">
+    <div style="text-align:center;">
       <h2 id="shopName">☕ Coffee POS</h2>
       <div id="receiptNo" class="muted small">Loading...</div>
       <div id="receiptStatus" class="status-badge"></div>
@@ -16,58 +16,32 @@
     <hr />
     <div id="receiptMeta" class="small muted"></div>
     <hr />
-    <div id="receiptItems" class="receipt-items"></div>
+    <div id="receiptItems" class="mod-groups"></div>
     <hr />
-    <div id="receiptTotals" class="receipt-totals"></div>
-    <div class="receipt-actions no-print">
+    <div id="receiptTotals" class="totals"></div>
+    <div class="modal-actions no-print">
       <button type="button" class="btn primary full" onclick="window.print()">Print Receipt</button>
     </div>
   </div>
-
   <script>
-    const params = new URLSearchParams(location.search);
-    const code = params.get('r');
-
+    const code = new URLSearchParams(location.search).get('r');
     (async () => {
-      if (!code) {
-        document.getElementById('receiptNo').textContent = 'Missing ?r= receipt number.';
-        return;
-      }
+      if (!code) return;
       const res = await fetch(`/api/receipts/${encodeURIComponent(code)}`);
       const data = await res.json();
-      if (!res.ok) {
-        document.getElementById('receiptNo').textContent = data.error || 'Receipt not found.';
-        return;
-      }
-
+      if (!res.ok) return;
       const { businessName, sale, items } = data;
       document.getElementById('shopName').textContent = `☕ ${businessName}`;
       document.getElementById('receiptNo').textContent = `${sale.receipt_number} · ${sale.created_at}`;
-      const badge = document.getElementById('receiptStatus');
-      badge.textContent = sale.status;
-      badge.className = `status-badge ${sale.status.toLowerCase()}`;
-
-      document.getElementById('receiptMeta').innerHTML = `
-        Order: ${sale.order_type}${sale.table_label ? ` (${sale.table_label})` : ''}<br/>
-        Currency: ${sale.currency_code}
-        ${sale.void_reason_code ? `<br/>Void Reason: ${sale.void_reason_code}` : ''}
-      `;
-
-      document.getElementById('receiptItems').innerHTML = items.map(it => `
-        <div class="receipt-line">
-          <div>
-            <strong>${it.quantity} × ${it.product_name}</strong>
-            ${it.modifiers.length ? `<div class="mods">${it.modifiers.map(m => m.modifier_name).join(', ')}</div>` : ''}
-          </div>
-          <span>$${(((it.unit_price_usd_cents + it.modifiers_price_usd_cents) * it.quantity) / 100).toFixed(2)}</span>
-        </div>
-      `).join('');
-
-      document.getElementById('receiptTotals').innerHTML = `
-        <div class="row"><span>Subtotal</span><strong>$${(sale.subtotal_usd_cents / 100).toFixed(2)}</strong></div>
-        <div class="row"><span>Discount</span><strong>-$${(sale.discount_usd_cents / 100).toFixed(2)}</strong></div>
-        <div class="row"><span>Total</span><strong>$${(sale.total_usd_cents / 100).toFixed(2)}</strong></div>
-      `;
+      document.getElementById('receiptStatus').textContent = sale.status;
+      document.getElementById('receiptItems').innerHTML = items.map(it =>
+        `<div class="row"><strong>${it.quantity} × ${it.product_name}</strong><span>$${(((it.unit_price_usd_cents + it.modifiers_price_usd_cents) * it.quantity) / 100).toFixed(2)}</span></div>`
+      ).join('');
+      document.getElementById('receiptTotals').innerHTML =
+        `<div class="row"><span>Subtotal</span><strong>$${(sale.subtotal_usd_cents / 100).toFixed(2)}</strong></div>` +
+        `<div class="row"><span>Discount</span><strong>-$${(sale.discount_usd_cents / 100).toFixed(2)}</strong></div>` +
+        `<div class="row"><span>Tip</span><strong>$${((sale.tip_usd_cents || 0) / 100).toFixed(2)}</strong></div>` +
+        `<div class="row"><span>Total</span><strong>$${(sale.total_usd_cents / 100).toFixed(2)}</strong></div>`;
     })();
   </script>
 </body>
