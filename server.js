@@ -174,6 +174,33 @@ db.exec(`
     UNIQUE (product_id, ingredient_id)
   );
 
+  CREATE TABLE IF NOT EXISTS modifier_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    selection_type TEXT NOT NULL CHECK (selection_type IN ('SINGLE', 'MULTI')),
+    is_required INTEGER NOT NULL DEFAULT 0 CHECK (is_required IN (0, 1)),
+    sort_order INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS modifier_options (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id INTEGER NOT NULL REFERENCES modifier_groups(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    price_delta_usd_cents INTEGER NOT NULL DEFAULT 0,
+    station TEXT NOT NULL DEFAULT 'NONE' CHECK (station IN ('ESPRESSO', 'COLD_BAR', 'BAKERY', 'NONE')),
+    is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
+  );
+
+  CREATE TABLE IF NOT EXISTS modifier_recipes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    modifier_option_id INTEGER NOT NULL REFERENCES modifier_options(id) ON DELETE CASCADE,
+    ingredient_id INTEGER NOT NULL REFERENCES ingredients(id) ON DELETE CASCADE,
+    qty_per_unit REAL NOT NULL CHECK (qty_per_unit > 0),
+    UNIQUE (modifier_option_id, ingredient_id)
+  );
+
   CREATE TABLE IF NOT EXISTS prep_batches (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     batch_code TEXT NOT NULL UNIQUE,
@@ -197,25 +224,6 @@ db.exec(`
     note TEXT NOT NULL DEFAULT '',
     logged_by INTEGER REFERENCES users(id),
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
-  );
-
-  CREATE TABLE IF NOT EXISTS modifier_groups (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    code TEXT NOT NULL UNIQUE,
-    name TEXT NOT NULL,
-    selection_type TEXT NOT NULL CHECK (selection_type IN ('SINGLE', 'MULTI')),
-    is_required INTEGER NOT NULL DEFAULT 0 CHECK (is_required IN (0, 1)),
-    sort_order INTEGER NOT NULL DEFAULT 0
-  );
-
-  CREATE TABLE IF NOT EXISTS modifier_options (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    group_id INTEGER NOT NULL REFERENCES modifier_groups(id) ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    price_delta_usd_cents INTEGER NOT NULL DEFAULT 0,
-    station TEXT NOT NULL DEFAULT 'NONE' CHECK (station IN ('ESPRESSO', 'COLD_BAR', 'BAKERY', 'NONE')),
-    is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
-    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
   );
 
   CREATE TABLE IF NOT EXISTS upsell_rules (
@@ -433,6 +441,8 @@ if (!existingIngredients || existingIngredients.count === 0) {
     ['ING-BEAN', 'House Espresso Beans', 'g', 'BAR', 5000, 1000, 3],
     ['ING-MILK', 'Whole Milk', 'ml', 'BAR', 12000, 3000, 0.25],
     ['ING-OAT', 'Oat Milk', 'ml', 'BAR', 6000, 1500, 0.45],
+    ['ING-SOY', 'Soy Milk', 'ml', 'BAR', 4000, 1000, 0.40],
+    ['ING-ALMOND', 'Almond Milk', 'ml', 'BAR', 4000, 1000, 0.45],
     ['ING-CUP', '12oz Cups', 'unit', 'BACKROOM', 250, 60, 12],
     ['ING-LID', 'Sip Lids', 'unit', 'BACKROOM', 250, 60, 4]
   ].forEach(r => ins.run(...r));
@@ -491,6 +501,27 @@ if (!existingOptions || existingOptions.count === 0) {
     [groupMap.SYRUPS, 'Warm Pastry Finish', 0, 'BAKERY', 0]
   ];
   for (const opt of options) insertOpt.run(...opt);
+}
+
+// Seed default modifier BOM links once if empty
+const existingModRecipes = db.prepare('SELECT COUNT(*) AS count FROM modifier_recipes').get();
+if (!existingModRecipes || existingModRecipes.count === 0) {
+  const ingMap = Object.fromEntries(db.prepare('SELECT id, sku FROM ingredients').all().map(r => [r.sku, r.id]));
+  const optMap = Object.fromEntries(db.prepare('SELECT id, name FROM modifier_options').all().map(r => [r.name, r.id]));
+  const insModRecipe = db.prepare(`
+    INSERT OR IGNORE INTO modifier_recipes (modifier_option_id, ingredient_id, qty_per_unit)
+    VALUES (?, ?, ?)
+  `);
+  const seedLinks = [
+    [optMap['+1 Espresso Shot'], ingMap['ING-BEAN'], 18],
+    [optMap['+2 Espresso Shots'], ingMap['ING-BEAN'], 36],
+    [optMap['Oat Milk'], ingMap['ING-OAT'], 200],
+    [optMap['Soy Milk'], ingMap['ING-SOY'], 200],
+    [optMap['Almond Milk'], ingMap['ING-ALMOND'], 200]
+  ];
+  for (const [optId, ingId, qty] of seedLinks) {
+    if (optId && ingId) insModRecipe.run(optId, ingId, qty);
+  }
 }
 
 const existingUpsells = db.prepare('SELECT COUNT(*) AS count FROM upsell_rules').get();
@@ -608,8 +639,20 @@ app.get('/api/currencies', (req, res) => res.json({ currencies: db.prepare('SELE
 app.get('/api/modifiers', (req, res) => {
   const groups = db.prepare('SELECT * FROM modifier_groups ORDER BY sort_order, id').all();
   const options = db.prepare('SELECT * FROM modifier_options WHERE is_active = 1 ORDER BY id').all();
+  const modRecipes = db.prepare(`
+    SELECT mr.*, i.name AS ingredient_name, i.unit
+    FROM modifier_recipes mr JOIN ingredients i ON i.id = mr.ingredient_id
+  `).all();
   const upsells = db.prepare('SELECT * FROM upsell_rules WHERE is_active = 1 ORDER BY id').all();
-  res.json({ groups: groups.map(g => ({ ...g, options: options.filter(o => o.group_id === g.id) })), upsells });
+  res.json({
+    groups: groups.map(g => ({
+      ...g,
+      options: options
+        .filter(o => o.group_id === g.id)
+        .map(o => ({ ...o, recipe: modRecipes.filter(r => r.modifier_option_id === o.id) }))
+    })),
+    upsells
+  });
 });
 
 app.get('/api/products', (req, res) => {
@@ -649,7 +692,7 @@ app.patch('/api/products/:id/pin', requireAuth, (req, res) => {
   res.json({ product: db.prepare('SELECT * FROM products WHERE id = ?').get(id) });
 });
 
-// Phase 3: Ingredients, BOM Recipes, Prep Batches & Waste Logs
+// Phase 3: Ingredients, Product + Modifier BOM Recipes, Prep Batches & Waste Logs
 app.get('/api/inventory/overview', requireAuth, (req, res) => {
   const ingredients = db.prepare('SELECT * FROM ingredients ORDER BY location, name').all();
   const batches = db.prepare(`
@@ -658,17 +701,22 @@ app.get('/api/inventory/overview', requireAuth, (req, res) => {
     ORDER BY pb.id DESC LIMIT 25
   `).all();
   const waste = db.prepare(`
-    SELECT w.*, p.name AS product_name, i.name AS ingredient_name
+    SELECT w.*, p.name AS product_name, i.name AS ingredient_name, i.unit_cost_usd_cents
     FROM waste_logs w
     LEFT JOIN products p ON p.id = w.product_id
     LEFT JOIN ingredients i ON i.id = w.ingredient_id
     ORDER BY w.id DESC LIMIT 30
+  `).all();
+  const wasteByReason = db.prepare(`
+    SELECT reason_code, COUNT(*) AS entries, COALESCE(SUM(quantity), 0) AS total_qty
+    FROM waste_logs GROUP BY reason_code ORDER BY total_qty DESC
   `).all();
   res.json({
     ingredients,
     lowStock: ingredients.filter(i => Number(i.stock_qty) <= Number(i.reorder_level)),
     batches,
     waste,
+    wasteByReason,
     wasteReasonCodes: WASTE_REASON_CODES
   });
 });
@@ -710,6 +758,20 @@ app.post('/api/inventory/recipes', requireAuth, requireManagerPin, (req, res) =>
     ON CONFLICT(product_id, ingredient_id) DO UPDATE SET qty_per_unit = excluded.qty_per_unit
   `).run(Number(product_id), Number(ingredient_id), Number(qty_per_unit));
   writeAudit(req.user.id, 'RECIPE_SET', 'product_recipe', product_id, `ing=${ingredient_id} qty=${qty_per_unit}`);
+  res.json({ ok: true });
+});
+
+app.post('/api/inventory/modifier-recipes', requireAuth, requireManagerPin, (req, res) => {
+  const { modifier_option_id, ingredient_id, qty_per_unit } = req.body || {};
+  if (!modifier_option_id || !ingredient_id || Number(qty_per_unit) <= 0) {
+    return res.status(400).json({ error: 'modifier_option_id, ingredient_id, and positive qty_per_unit are required.' });
+  }
+  db.prepare(`
+    INSERT INTO modifier_recipes (modifier_option_id, ingredient_id, qty_per_unit)
+    VALUES (?, ?, ?)
+    ON CONFLICT(modifier_option_id, ingredient_id) DO UPDATE SET qty_per_unit = excluded.qty_per_unit
+  `).run(Number(modifier_option_id), Number(ingredient_id), Number(qty_per_unit));
+  writeAudit(req.user.id, 'MOD_RECIPE_SET', 'modifier_recipe', modifier_option_id, `ing=${ingredient_id} qty=${qty_per_unit}`);
   res.json({ ok: true });
 });
 
@@ -844,7 +906,7 @@ app.post('/api/shifts/close', requireAuth, requireManagerPin, (req, res) => {
   res.json({ shift: closed });
 });
 
-// Receipts & Voids (with BOM stock restoration)
+// Receipts & Voids (with product + modifier BOM stock restoration)
 app.get('/api/receipts', requireAuth, (req, res) => {
   const rows = db.prepare(`SELECT s.*, u.full_name AS cashier_name FROM sales s LEFT JOIN users u ON u.id = s.cashier_id ORDER BY s.id DESC LIMIT 50`).all();
   res.json({ receipts: rows, voidReasonCodes: VOID_REASON_CODES });
@@ -873,6 +935,8 @@ app.post('/api/sales/:id/void', requireAuth, requireManagerPin, (req, res) => {
   const note = String(req.body?.note || '').trim();
   if (!VOID_REASON_CODES.includes(reasonCode)) return res.status(400).json({ error: 'Valid void reason_code is required.' });
   const getRecipe = db.prepare('SELECT ingredient_id, qty_per_unit FROM product_recipes WHERE product_id = ?');
+  const getItemMods = db.prepare('SELECT modifier_option_id FROM sale_item_modifiers WHERE sale_item_id = ?');
+  const getModRecipe = db.prepare('SELECT ingredient_id, qty_per_unit FROM modifier_recipes WHERE modifier_option_id = ?');
 
   const updated = runInTransaction(() => {
     const sale = db.prepare('SELECT * FROM sales WHERE id = ?').get(saleId);
@@ -886,6 +950,12 @@ app.post('/api/sales/:id/void', requireAuth, requireManagerPin, (req, res) => {
         db.prepare("UPDATE ingredients SET stock_qty = stock_qty + ?, updated_at = datetime('now', '+7 hours') WHERE id = ?")
           .run(Number(r.qty_per_unit) * item.quantity, r.ingredient_id);
       }
+      for (const m of getItemMods.all(item.id)) {
+        for (const mr of getModRecipe.all(m.modifier_option_id)) {
+          db.prepare("UPDATE ingredients SET stock_qty = stock_qty + ?, updated_at = datetime('now', '+7 hours') WHERE id = ?")
+            .run(Number(mr.qty_per_unit) * item.quantity, mr.ingredient_id);
+        }
+      }
     }
     db.prepare(`UPDATE sales SET status = 'VOIDED', void_reason_code = ?, void_note = ?, voided_by = ?, voided_at = datetime('now', '+7 hours') WHERE id = ?`).run(reasonCode, note, req.user.id, saleId);
     writeAudit(req.user.id, 'SALE_VOID', 'sale', saleId, `${sale.receipt_number} ${reasonCode} ${note}`);
@@ -894,7 +964,7 @@ app.post('/api/sales/:id/void', requireAuth, requireManagerPin, (req, res) => {
   res.json({ sale: updated });
 });
 
-// Checkout with BOM recipe deduction, tips & split tenders
+// Checkout with Product + Modifier BOM recipe deduction, tips & split tenders
 app.post('/api/sales', requireAuth, (req, res) => {
   const { currency_code = 'USD', order_type = 'TAKEAWAY', table_label = '', reusable_cup = false, tip_usd_cents = 0, payments = [], held_order_id = null, items = [] } = req.body || {};
   const normalizedOrderType = String(order_type).toUpperCase() === 'DINE_IN' ? 'DINE_IN' : 'TAKEAWAY';
@@ -908,6 +978,7 @@ app.post('/api/sales', requireAuth, (req, res) => {
   const cupDiscountCents = hasReusableCup && cupRule ? Math.abs(Number(cupRule.discount_usd_cents || 25)) : 0;
   const findOption = db.prepare('SELECT * FROM modifier_options WHERE id = ? AND is_active = 1');
   const getRecipe = db.prepare('SELECT ingredient_id, qty_per_unit FROM product_recipes WHERE product_id = ?');
+  const getModRecipe = db.prepare('SELECT ingredient_id, qty_per_unit FROM modifier_recipes WHERE modifier_option_id = ?');
 
   const result = runInTransaction(() => {
     let subtotalUsdCents = 0;
@@ -933,6 +1004,11 @@ app.post('/api/sales', requireAuth, (req, res) => {
         modDeltaPerUnit += Number(opt.price_delta_usd_cents || 0);
         if (opt.station === 'COLD_BAR' && routedStation === 'ESPRESSO') routedStation = 'COLD_BAR';
         else if (opt.station === 'BAKERY') routedStation = 'BAKERY';
+
+        for (const mr of getModRecipe.all(opt.id)) {
+          const cur = ingredientDeductions.get(mr.ingredient_id) || 0;
+          ingredientDeductions.set(mr.ingredient_id, cur + Number(mr.qty_per_unit) * qty);
+        }
       }
 
       subtotalUsdCents += (product.price_usd_cents + modDeltaPerUnit) * qty;

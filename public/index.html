@@ -401,28 +401,47 @@
     async function openInventoryModal() {
       if (!state.token) return setStatus('Sign in first.', true);
       const data = await (await fetch('/api/inventory/overview', { headers: { Authorization: `Bearer ${state.token}` } })).json();
-      const ings = data.ingredients || [], batches = data.batches || [], waste = data.waste || [];
+      const ings = data.ingredients || [], lowStock = data.lowStock || [], batches = data.batches || [], waste = data.waste || [], wasteByReason = data.wasteByReason || [];
+      const allOpts = state.modifierGroups.flatMap(g => g.options);
+
       el.inventoryContent.innerHTML = `
         <div class="card">
+          <h4>Summary · Low Stock: ${lowStock.length} · Waste Entries: ${waste.length}</h4>
+          <div class="chip-row">${wasteByReason.map(w => `<span class="chip">${w.reason_code}: ${Number(w.total_qty).toFixed(1)} (${w.entries})</span>`).join('') || '<span class="muted small">No waste logged yet.</span>'}</div>
+        </div>
+        <div class="card">
           <h4>Ingredients (BAR vs BACKROOM)</h4>
-          <div class="held-list">${ings.map(i => `
-            <div class="held-card">
-              <div><strong>${i.name}</strong> <span class="station-tag">${i.location}</span>
-                <div class="muted small">${Number(i.stock_qty).toFixed(1)} ${i.unit} (reorder ≤ ${i.reorder_level})</div>
+          <div class="held-list">${ings.map(i => {
+            const isLow = Number(i.stock_qty) <= Number(i.reorder_level);
+            return `
+              <div class="held-card">
+                <div><strong>${i.name}</strong> <span class="station-tag">${i.location}</span> ${isLow ? '<span class="status-badge voided">LOW</span>' : ''}
+                  <div class="muted small">${Number(i.stock_qty).toFixed(1)} ${i.unit} (reorder ≤ ${i.reorder_level})</div>
+                </div>
+                <button type="button" class="btn primary" data-restock="${i.id}">+ Restock</button>
               </div>
-              <button type="button" class="btn primary" data-restock="${i.id}">+ Restock</button>
-            </div>
-          `).join('')}</div>
+            `;
+          }).join('')}</div>
         </div>
         <form id="recipeForm" class="card">
-          <h4>Link Recipe / BOM per Menu Item</h4>
+          <h4>Link Product BOM Recipe</h4>
           <div class="grid-2">
             <select name="product_id">${state.products.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select>
             <select name="ingredient_id">${ings.map(i => `<option value="${i.id}">${i.name} (${i.unit})</option>`).join('')}</select>
             <input name="qty_per_unit" type="number" step="0.1" min="0.1" placeholder="Qty per drink (ml/g/unit)" required />
             <input name="manager_pin" type="password" placeholder="Manager PIN (1234)" required />
           </div>
-          <button type="submit" class="btn warm">Save Recipe Line</button>
+          <button type="submit" class="btn warm">Save Product Recipe</button>
+        </form>
+        <form id="modRecipeForm" class="card">
+          <h4>Link Modifier BOM Recipe (Shots / Alt Milk)</h4>
+          <div class="grid-2">
+            <select name="modifier_option_id">${allOpts.map(o => `<option value="${o.id}">${o.name}</option>`).join('')}</select>
+            <select name="ingredient_id">${ings.map(i => `<option value="${i.id}">${i.name} (${i.unit})</option>`).join('')}</select>
+            <input name="qty_per_unit" type="number" step="0.1" min="0.1" placeholder="Qty per modifier (ml/g/unit)" required />
+            <input name="manager_pin" type="password" placeholder="Manager PIN (1234)" required />
+          </div>
+          <button type="submit" class="btn warm">Save Modifier Recipe</button>
         </form>
         <form id="batchForm" class="card">
           <h4>New Prep Batch (Cold Brew / Syrup)</h4>
@@ -457,7 +476,13 @@
         e.preventDefault(); const fd = new FormData(e.target);
         const r = await fetch('/api/inventory/recipes', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ product_id: Number(fd.get('product_id')), ingredient_id: Number(fd.get('ingredient_id')), qty_per_unit: Number(fd.get('qty_per_unit')), manager_pin: fd.get('manager_pin') }) });
         if (!r.ok) return setStatus((await r.json()).error, true);
-        await loadAllData(); await openInventoryModal(); setStatus('Recipe saved.');
+        await loadAllData(); await openInventoryModal(); setStatus('Product BOM saved.');
+      });
+      document.getElementById('modRecipeForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault(); const fd = new FormData(e.target);
+        const r = await fetch('/api/inventory/modifier-recipes', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ modifier_option_id: Number(fd.get('modifier_option_id')), ingredient_id: Number(fd.get('ingredient_id')), qty_per_unit: Number(fd.get('qty_per_unit')), manager_pin: fd.get('manager_pin') }) });
+        if (!r.ok) return setStatus((await r.json()).error, true);
+        await loadAllData(); await openInventoryModal(); setStatus('Modifier BOM saved.');
       });
       document.getElementById('batchForm')?.addEventListener('submit', async (e) => {
         e.preventDefault(); const fd = new FormData(e.target);
