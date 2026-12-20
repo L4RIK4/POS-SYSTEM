@@ -4,45 +4,260 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Receipt — Pastel Coffee POS</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <style>
+    :root {
+      --bg: #fdf8f5;
+      --paper: #ffffff;
+      --ink: #2c2420;
+      --muted: #6f6259;
+      --line: #e7ddd5;
+      --accent: #b07d62;
+      --ok-bg: #e7f5ec;
+      --ok-ink: #1d6b3c;
+      --warn-bg: #fff3d6;
+      --warn-ink: #8a5a00;
+      --void-bg: #fde8e8;
+      --void-ink: #9b1c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 12px;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 13px;
+    }
+    .receipt {
+      width: 100%;
+      max-width: 380px;
+      margin: 0 auto;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 20px 18px;
+      box-shadow: 0 8px 24px rgba(44, 36, 32, 0.06);
+    }
+    .center { text-align: center; }
+    .shop-name { font-size: 17px; font-weight: 700; margin: 0 0 4px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .hr { border: 0; border-top: 1px dashed var(--line); margin: 12px 0; }
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+    .badge.completed { background: var(--ok-bg); color: var(--ok-ink); }
+    .badge.pending { background: var(--warn-bg); color: var(--warn-ink); }
+    .badge.voided, .badge.refunded { background: var(--void-bg); color: var(--void-ink); }
+    .badge.reason { background: #f3ece7; color: var(--ink); border: 1px solid var(--line); }
+    .void-box {
+      background: var(--void-bg);
+      color: var(--void-ink);
+      border: 1px solid #f8b4b4;
+      border-radius: 8px;
+      padding: 8px 10px;
+      margin: 10px 0;
+      font-size: 12px;
+    }
+    .item { margin: 8px 0; }
+    .item-top { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }
+    .mods { color: var(--muted); font-size: 11.5px; padding-left: 12px; margin-top: 2px; }
+    .row { display: flex; justify-content: space-between; gap: 8px; margin: 4px 0; }
+    .row.total { font-size: 15px; font-weight: 700; margin-top: 6px; }
+    .row.fx { color: var(--muted); font-size: 12px; }
+    .actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 16px;
+    }
+    button {
+      flex: 1;
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--paper);
+      color: var(--ink);
+      font-family: inherit;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .error { color: var(--void-ink); text-align: center; padding: 16px 0; }
+    @media print {
+      body { background: #fff; padding: 0; }
+      .receipt { border: 0; box-shadow: none; max-width: 100%; padding: 0; }
+      .actions { display: none; }
+    }
+  </style>
 </head>
-<body class="receipt-body">
-  <div class="card" id="receiptPaper" style="max-width: 420px; margin: 24px auto;">
-    <div style="text-align:center;">
-      <h2 id="shopName">☕ Coffee POS</h2>
-      <div id="receiptNo" class="muted small">Loading...</div>
-      <div id="receiptStatus" class="status-badge"></div>
-    </div>
-    <hr />
-    <div id="receiptMeta" class="small muted"></div>
-    <hr />
-    <div id="receiptItems" class="mod-groups"></div>
-    <hr />
-    <div id="receiptTotals" class="totals"></div>
-    <div class="modal-actions no-print">
-      <button type="button" class="btn primary full" onclick="window.print()">Print Receipt</button>
-    </div>
+<body>
+  <div class="receipt" id="receiptRoot">
+    <div class="center muted">Loading receipt…</div>
   </div>
+
   <script>
-    const code = new URLSearchParams(location.search).get('r');
-    (async () => {
-      if (!code) return;
-      const res = await fetch(`/api/receipts/${encodeURIComponent(code)}`);
-      const data = await res.json();
-      if (!res.ok) return;
-      const { businessName, sale, items } = data;
-      document.getElementById('shopName').textContent = `☕ ${businessName}`;
-      document.getElementById('receiptNo').textContent = `${sale.receipt_number} · ${sale.created_at}`;
-      document.getElementById('receiptStatus').textContent = sale.status;
-      document.getElementById('receiptItems').innerHTML = items.map(it =>
-        `<div class="row"><strong>${it.quantity} × ${it.product_name}</strong><span>$${(((it.unit_price_usd_cents + it.modifiers_price_usd_cents) * it.quantity) / 100).toFixed(2)}</span></div>`
-      ).join('');
-      document.getElementById('receiptTotals').innerHTML =
-        `<div class="row"><span>Subtotal</span><strong>$${(sale.subtotal_usd_cents / 100).toFixed(2)}</strong></div>` +
-        `<div class="row"><span>Discount</span><strong>-$${(sale.discount_usd_cents / 100).toFixed(2)}</strong></div>` +
-        `<div class="row"><span>Tip</span><strong>$${((sale.tip_usd_cents || 0) / 100).toFixed(2)}</strong></div>` +
-        `<div class="row"><span>Total</span><strong>$${(sale.total_usd_cents / 100).toFixed(2)}</strong></div>`;
-    })();
+    const params = new URLSearchParams(window.location.search);
+    const receiptNumber = (params.get('r') || '').trim();
+    const root = document.getElementById('receiptRoot');
+
+    function formatUsd(cents) {
+      return `$${(Number(cents || 0) / 100).toFixed(2)}`;
+    }
+
+    function formatConverted(usdCents, currency) {
+      if (!currency || currency.code === 'USD') return null;
+      const rate = Number(currency.rate_per_usd_unit || 100) / 100;
+      const decimals = Number(currency.decimals ?? 2);
+      const step = Math.max(1, Number(currency.cash_rounding_step || 1));
+      const raw = (Number(usdCents || 0) / 100) * rate;
+      const rounded = decimals === 0 ? Math.round(raw / step) * step : raw;
+      const formatted = rounded.toLocaleString(undefined, {
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals
+      });
+      return `${currency.symbol} ${formatted} ${currency.code}`;
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function renderReceipt(data, currencies) {
+      const { businessName, sale, payments = [], items = [] } = data;
+      const code = String(sale.currency_code || 'USD').toUpperCase();
+      const currency = currencies.find(c => c.code === code) || {
+        code,
+        symbol: code === 'KHR' ? '៛' : code === 'PHP' ? '₱' : '$',
+        decimals: code === 'KHR' ? 0 : 2,
+        rate_per_usd_unit: 100,
+        cash_rounding_step: 1
+      };
+
+      const statusCls = String(sale.status || 'COMPLETED').toLowerCase();
+      const payCls = sale.payment_status === 'PAID' ? 'completed' : 'pending';
+      const voidReason = sale.void_reason_code ? escapeHtml(sale.void_reason_code) : '';
+      const voidNote = sale.void_note ? escapeHtml(sale.void_note) : '';
+      const voidedAt = sale.voided_at ? escapeHtml(sale.voided_at) : '';
+
+      const convertedSubtotal = formatConverted(sale.subtotal_usd_cents, currency);
+      const convertedTotal = formatConverted(sale.total_usd_cents, currency);
+
+      const itemsHtml = items.map(it => {
+        const lineUsd = (Number(it.unit_price_usd_cents || 0) + Number(it.modifiers_price_usd_cents || 0)) * Number(it.quantity || 1);
+        const lineFx = formatConverted(lineUsd, currency);
+        const modsHtml = (it.modifiers || []).length
+          ? `<div class="mods">${it.modifiers.map(m => escapeHtml(m.modifier_name)).join(' · ')}</div>`
+          : '';
+        return `
+          <div class="item">
+            <div class="item-top">
+              <span>${it.quantity} × ${escapeHtml(it.product_name)}</span>
+              <span>${formatUsd(lineUsd)}</span>
+            </div>
+            ${modsHtml}
+            ${lineFx ? `<div class="mods">≈ ${escapeHtml(lineFx)}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+
+      const paymentsHtml = payments.map(p => {
+        const pFx = formatConverted(p.amount_usd_cents, currency);
+        const ref = p.reference_code ? ` (${escapeHtml(p.reference_code)})` : '';
+        const ver = p.verified ? '' : ' [UNVERIFIED]';
+        return `
+          <div class="row">
+            <span>${escapeHtml(p.method)}${ref}${ver}</span>
+            <span>${formatUsd(p.amount_usd_cents)}${pFx ? ` · ${escapeHtml(pFx)}` : ''}</span>
+          </div>
+        `;
+      }).join('');
+
+      const voidSection = sale.status === 'VOIDED' ? `
+        <div class="void-box">
+          <div><strong>VOIDED</strong>${voidReason ? ` · ${voidReason}` : ''}</div>
+          ${voidNote ? `<div>Note: ${voidNote}</div>` : ''}
+          ${voidedAt ? `<div class="muted">At: ${voidedAt}</div>` : ''}
+        </div>
+      ` : '';
+
+      const fxRateNote = code !== 'USD'
+        ? `<div class="row fx"><span>FX Rate</span><span>1 USD = ${(Number(currency.rate_per_usd_unit || 100) / 100).toLocaleString()} ${code} (step ${currency.cash_rounding_step})</span></div>`
+        : '';
+
+      root.innerHTML = `
+        <div class="center">
+          <h1 class="shop-name">${escapeHtml(businessName || 'Pastel Coffee POS')}</h1>
+          <div class="muted">Receipt: <strong>${escapeHtml(sale.receipt_number)}</strong></div>
+          <div class="muted">${escapeHtml(sale.created_at || '')}</div>
+          <div class="muted">${escapeHtml(sale.order_type || 'TAKEAWAY')}${sale.table_label ? ` · Table ${escapeHtml(sale.table_label)}` : ''}${sale.cashier_name ? ` · ${escapeHtml(sale.cashier_name)}` : ''}</div>
+          <div class="badges">
+            <span class="badge ${statusCls}">${escapeHtml(sale.status)}</span>
+            <span class="badge ${payCls}">${escapeHtml(sale.payment_status || 'PAID')}</span>
+            ${voidReason ? `<span class="badge reason">VOID: ${voidReason}</span>` : ''}
+          </div>
+        </div>
+        ${voidSection}
+        <hr class="hr" />
+        ${itemsHtml}
+        <hr class="hr" />
+        <div class="row"><span>Subtotal (USD)</span><span>${formatUsd(sale.subtotal_usd_cents)}</span></div>
+        ${convertedSubtotal ? `<div class="row fx"><span>Subtotal (${code})</span><span>${escapeHtml(convertedSubtotal)}</span></div>` : ''}
+        ${Number(sale.discount_usd_cents || 0) > 0 ? `<div class="row"><span>Discount</span><span>-${formatUsd(sale.discount_usd_cents)}</span></div>` : ''}
+        ${Number(sale.tip_usd_cents || 0) > 0 ? `<div class="row"><span>Tip</span><span>${formatUsd(sale.tip_usd_cents)}</span></div>` : ''}
+        <div class="row total"><span>Total (USD)</span><span>${formatUsd(sale.total_usd_cents)}</span></div>
+        ${convertedTotal ? `<div class="row total"><span>Total (${code})</span><span>${escapeHtml(convertedTotal)}</span></div>` : ''}
+        ${fxRateNote}
+        <hr class="hr" />
+        ${paymentsHtml || '<div class="muted">No payment rows recorded.</div>'}
+        <div class="actions">
+          <button type="button" class="primary" onclick="window.print()">Print Receipt</button>
+          <button type="button" onclick="window.close()">Close</button>
+        </div>
+      `;
+    }
+
+    async function init() {
+      if (!receiptNumber) {
+        root.innerHTML = '<div class="error">Missing receipt number (?r=RCP-...).</div>';
+        return;
+      }
+      try {
+        const [rcpRes, fxRes] = await Promise.all([
+          fetch(`/api/receipts/${encodeURIComponent(receiptNumber)}`),
+          fetch('/api/currencies')
+        ]);
+        const rcpData = await rcpRes.json();
+        if (!rcpRes.ok) {
+          root.innerHTML = `<div class="error">${escapeHtml(rcpData.error || 'Receipt not found.')}</div>`;
+          return;
+        }
+        const fxData = fxRes.ok ? await fxRes.json() : { currencies: [] };
+        renderReceipt(rcpData, fxData.currencies || []);
+      } catch (err) {
+        root.innerHTML = '<div class="error">Failed to load receipt.</div>';
+      }
+    }
+
+    init();
   </script>
 </body>
 </html>
