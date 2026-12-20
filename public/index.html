@@ -299,6 +299,34 @@
     };
 
     function setStatus(msg, isError = false) { el.statusMessage.textContent = msg; el.statusMessage.className = `status-msg ${isError ? 'error' : 'ok'}`; }
+    function hasPerm(perm) {
+      const role = String(state.user?.role || '').toUpperCase();
+      if (role === 'OWNER') return true;
+      return Array.isArray(state.user?.permissions) && state.user.permissions.includes(perm);
+    }
+    function applyPermissionUi() {
+      const menuMap = [
+        ['open-receipts', 'receipts'],
+        ['open-reports', 'reports'],
+        ['open-kds', 'kds'],
+        ['open-shifts', 'shift'],
+        ['open-users', 'users_roles'],
+        ['open-inventory', 'inventory'],
+        ['open-fx', 'fx_rates'],
+        ['open-settings', 'business_settings'],
+        ['toggle-product-form', 'catalogue']
+      ];
+      for (const [action, perm] of menuMap) {
+        const btn = document.querySelector(`.dropdown button[data-action="${action}"]`);
+        if (!btn) continue;
+        const allowed = Boolean(state.token) && hasPerm(perm);
+        btn.disabled = !allowed;
+        btn.title = allowed ? '' : `Requires ${perm}`;
+      }
+      el.openPaymentBtn.disabled = Boolean(state.token) && !hasPerm('register');
+      el.holdOrderBtn.disabled = Boolean(state.token) && !hasPerm('register');
+      el.saveTabBtn.disabled = Boolean(state.token) && !hasPerm('register');
+    }
     function getCurrency() { return state.currencies.find(c => c.code === state.currencyCode) || { code: 'USD', symbol: '$', decimals: 2, rate_per_usd_unit: 100, cash_rounding_step: 1 }; }
     function formatUsd(cents) { return `$${(Number(cents || 0) / 100).toFixed(2)}`; }
     function formatConverted(usdCents) {
@@ -348,6 +376,7 @@
         : state.openShift ? 'Shift: Open' : 'Shift: Closed';
       el.shiftPill.textContent = shiftLabel;
       el.shiftPill.classList.toggle('open', Boolean(state.openShift));
+      applyPermissionUi();
     }
 
     function renderCurrencies() {
@@ -356,6 +385,7 @@
 
     function openFxModal() {
       if (!state.token) return applyLoginGate(false);
+      if (!hasPerm('fx_rates')) return setStatus('Missing permission: fx_rates.', true);
       const ordered = ['USD', 'KHR', 'PHP']
         .map(code => state.currencies.find(c => c.code === code))
         .filter(Boolean)
@@ -430,6 +460,7 @@
       el.productGrid.querySelectorAll('.pin-toggle').forEach(btn => btn.addEventListener('click', async (e) => {
         e.stopPropagation();
         if (!state.token) return applyLoginGate(false);
+        if (!hasPerm('catalogue')) return setStatus('Missing permission: catalogue.', true);
         const res = await fetch(`/api/products/${Number(btn.dataset.pin)}/pin`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: '{}' });
         if (res.ok) await loadAllData();
       }));
@@ -548,7 +579,7 @@
       const res = await fetch(`/api/reports/export.csv?type=${encodeURIComponent(type)}&date=${encodeURIComponent(dateStr)}`, {
         headers: { Authorization: `Bearer ${state.token}` }
       });
-      if (!res.ok) return setStatus('CSV export failed.', true);
+      if (!res.ok) return setStatus((await res.json()).error || 'CSV export failed.', true);
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -561,6 +592,7 @@
 
     async function openReportsModal(dateOverride = null) {
       if (!state.token) return applyLoginGate(false);
+      if (!hasPerm('reports')) return setStatus('Missing permission: reports.', true);
       const targetDate = dateOverride || state.shopDate || new Date().toISOString().slice(0, 10);
       const res = await fetch(`/api/reports/summary?date=${encodeURIComponent(targetDate)}`, { headers: { Authorization: `Bearer ${state.token}` } });
       const data = await res.json();
@@ -611,6 +643,7 @@
 
     async function openUsersModal() {
       if (!state.token) return applyLoginGate(false);
+      if (!hasPerm('users_roles')) return setStatus('Missing permission: users_roles.', true);
       const res = await fetch('/api/users', { headers: { Authorization: `Bearer ${state.token}` } });
       const data = await res.json();
       if (!res.ok) return setStatus(data.error || 'Owner/Manager access required.', true);
@@ -660,18 +693,24 @@
 
     async function openSettingsModal() {
       if (!state.token) return applyLoginGate(false);
+      if (!hasPerm('business_settings')) return setStatus('Missing permission: business_settings.', true);
       const res = await fetch('/api/settings', { headers: { Authorization: `Bearer ${state.token}` } });
       const data = await res.json();
       if (!res.ok) return setStatus(data.error || 'Could not load settings.', true);
       el.settingsForm.business_name.value = data.business_name || '';
       el.settingsForm.new_manager_pin.value = '';
+      el.settingsForm.new_manager_pin.disabled = !hasPerm('pin_manager');
       el.settingsForm.manager_pin.value = '';
       el.settingsModal.classList.remove('hidden');
     }
 
     async function openInventoryModal() {
       if (!state.token) return applyLoginGate(false);
-      const data = await (await fetch('/api/inventory/overview', { headers: { Authorization: `Bearer ${state.token}` } })).json();
+      if (!hasPerm('inventory')) return setStatus('Missing permission: inventory.', true);
+      const canStockAdjust = hasPerm('stock_adjust');
+      const res = await fetch('/api/inventory/overview', { headers: { Authorization: `Bearer ${state.token}` } });
+      const data = await res.json();
+      if (!res.ok) return setStatus(data.error || 'Could not load inventory.', true);
       const ings = data.ingredients || [], lowStock = data.lowStock || [], batches = data.batches || [], waste = data.waste || [], wasteByReason = data.wasteByReason || [];
       const allOpts = state.modifierGroups.flatMap(g => g.options);
 
@@ -684,28 +723,28 @@
           <h4>Ingredients (BAR vs BACKROOM)</h4>
           <div class="held-list">${ings.map(i => {
             const isLow = Number(i.stock_qty) <= Number(i.reorder_level);
-            return `<div class="held-card"><div><strong>${i.name}</strong> <span class="station-tag">${i.location}</span> ${isLow ? '<span class="status-badge voided">LOW</span>' : ''}<div class="muted small">${Number(i.stock_qty).toFixed(1)} ${i.unit} (reorder ≤ ${i.reorder_level})</div></div><button type="button" class="btn primary" data-restock="${i.id}">+ Restock</button></div>`;
+            return `<div class="held-card"><div><strong>${i.name}</strong> <span class="station-tag">${i.location}</span> ${isLow ? '<span class="status-badge voided">LOW</span>' : ''}<div class="muted small">${Number(i.stock_qty).toFixed(1)} ${i.unit} (reorder ≤ ${i.reorder_level})</div></div><button type="button" class="btn primary" data-restock="${i.id}" ${canStockAdjust ? '' : 'disabled'}>+ Restock</button></div>`;
           }).join('')}</div>
         </div>
         <form id="recipeForm" class="card">
           <h4>Link Product BOM Recipe</h4>
           <div class="grid-2">
-            <select name="product_id">${state.products.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select>
-            <select name="ingredient_id">${ings.map(i => `<option value="${i.id}">${i.name} (${i.unit})</option>`).join('')}</select>
-            <input name="qty_per_unit" type="number" step="0.1" min="0.1" placeholder="Qty per drink (ml/g/unit)" required />
-            <input name="manager_pin" type="password" placeholder="Manager PIN (1234)" required />
+            <select name="product_id" ${canStockAdjust ? '' : 'disabled'}>${state.products.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select>
+            <select name="ingredient_id" ${canStockAdjust ? '' : 'disabled'}>${ings.map(i => `<option value="${i.id}">${i.name} (${i.unit})</option>`).join('')}</select>
+            <input name="qty_per_unit" type="number" step="0.1" min="0.1" placeholder="Qty per drink (ml/g/unit)" ${canStockAdjust ? '' : 'disabled'} required />
+            <input name="manager_pin" type="password" placeholder="Manager PIN (1234)" ${canStockAdjust ? '' : 'disabled'} required />
           </div>
-          <button type="submit" class="btn warm">Save Product Recipe</button>
+          <button type="submit" class="btn warm" ${canStockAdjust ? '' : 'disabled'}>Save Product Recipe</button>
         </form>
         <form id="modRecipeForm" class="card">
           <h4>Link Modifier BOM Recipe (Shots / Alt Milk)</h4>
           <div class="grid-2">
-            <select name="modifier_option_id">${allOpts.map(o => `<option value="${o.id}">${o.name}</option>`).join('')}</select>
-            <select name="ingredient_id">${ings.map(i => `<option value="${i.id}">${i.name} (${i.unit})</option>`).join('')}</select>
-            <input name="qty_per_unit" type="number" step="0.1" min="0.1" placeholder="Qty per modifier (ml/g/unit)" required />
-            <input name="manager_pin" type="password" placeholder="Manager PIN (1234)" required />
+            <select name="modifier_option_id" ${canStockAdjust ? '' : 'disabled'}>${allOpts.map(o => `<option value="${o.id}">${o.name}</option>`).join('')}</select>
+            <select name="ingredient_id" ${canStockAdjust ? '' : 'disabled'}>${ings.map(i => `<option value="${i.id}">${i.name} (${i.unit})</option>`).join('')}</select>
+            <input name="qty_per_unit" type="number" step="0.1" min="0.1" placeholder="Qty per modifier (ml/g/unit)" ${canStockAdjust ? '' : 'disabled'} required />
+            <input name="manager_pin" type="password" placeholder="Manager PIN (1234)" ${canStockAdjust ? '' : 'disabled'} required />
           </div>
-          <button type="submit" class="btn warm">Save Modifier Recipe</button>
+          <button type="submit" class="btn warm" ${canStockAdjust ? '' : 'disabled'}>Save Modifier Recipe</button>
         </form>
         <form id="batchForm" class="card">
           <h4>New Prep Batch (Cold Brew / Syrup)</h4>
@@ -733,7 +772,8 @@
       el.inventoryContent.querySelectorAll('[data-restock]').forEach(btn => btn.addEventListener('click', async () => {
         const delta = Number(prompt('Add stock quantity (ml / g / unit):', '500') || 0);
         if (!delta) return;
-        await fetch(`/api/inventory/ingredients/${btn.dataset.restock}/restock`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ qty_delta: delta }) });
+        const r = await fetch(`/api/inventory/ingredients/${btn.dataset.restock}/restock`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ qty_delta: delta }) });
+        if (!r.ok) return setStatus((await r.json()).error, true);
         await loadAllData(); await openInventoryModal();
       }));
       document.getElementById('recipeForm')?.addEventListener('submit', async (e) => {
@@ -750,12 +790,14 @@
       });
       document.getElementById('batchForm')?.addEventListener('submit', async (e) => {
         e.preventDefault(); const fd = new FormData(e.target);
-        await fetch('/api/inventory/batches', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ name: fd.get('name'), target_qty: Number(fd.get('target_qty')), unit: fd.get('unit') }) });
+        const r = await fetch('/api/inventory/batches', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ name: fd.get('name'), target_qty: Number(fd.get('target_qty')), unit: fd.get('unit') }) });
+        if (!r.ok) return setStatus((await r.json()).error, true);
         await openInventoryModal();
       });
       document.getElementById('wasteForm')?.addEventListener('submit', async (e) => {
         e.preventDefault(); const fd = new FormData(e.target);
-        await fetch('/api/inventory/waste', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ reason_code: fd.get('reason_code'), ingredient_id: fd.get('ingredient_id') || null, quantity: Number(fd.get('quantity')), note: fd.get('note') }) });
+        const r = await fetch('/api/inventory/waste', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ reason_code: fd.get('reason_code'), ingredient_id: fd.get('ingredient_id') || null, quantity: Number(fd.get('quantity')), note: fd.get('note') }) });
+        if (!r.ok) return setStatus((await r.json()).error, true);
         await loadAllData(); await openInventoryModal();
       });
       el.inventoryModal.classList.remove('hidden');
@@ -763,6 +805,7 @@
 
     async function saveHeldOrder(kind) {
       if (!state.token) return applyLoginGate(false);
+      if (!hasPerm('register')) return setStatus('Missing permission: register.', true);
       if (!state.cart.length) return setStatus('Cart is empty.', true);
       const res = await fetch('/api/orders/held', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ id: kind === 'TAB' ? state.activeHeldId : null, label: el.holdLabelInput.value.trim() || state.activeHeldLabel, kind, order_type: state.orderType, table_label: state.tableLabel, currency_code: state.currencyCode, reusable_cup: state.reusableCup, items: state.cart.map(l => ({ product_id: l.product.id, quantity: l.quantity, modifier_option_ids: l.modifiers.map(m => m.id) })) }) });
       const data = await res.json();
@@ -772,6 +815,7 @@
 
     async function openHeldModal() {
       if (!state.token) return applyLoginGate(false);
+      if (!hasPerm('register')) return setStatus('Missing permission: register.', true);
       const orders = (await (await fetch('/api/orders/held', { headers: { Authorization: `Bearer ${state.token}` } })).json()).orders || [];
       const allOpts = state.modifierGroups.flatMap(g => g.options);
       el.heldList.innerHTML = orders.length ? orders.map(o => `<div class="held-card"><div><strong>${o.label}</strong> <span class="station-tag">${o.kind}</span><div class="muted small">${o.order_type}${o.table_label ? ` · ${o.table_label}` : ''}</div></div><div class="row-actions"><button type="button" class="btn primary" data-resume="${o.id}">Resume</button><button type="button" class="btn subtle" data-delete="${o.id}">Delete</button></div></div>`).join('') : '<div class="empty">No held orders or open tabs.</div>';
@@ -795,6 +839,7 @@
 
     async function openReceiptsModal(filters = null) {
       if (!state.token) return applyLoginGate(false);
+      if (!hasPerm('receipts')) return setStatus('Missing permission: receipts.', true);
 
       const dateEl = document.getElementById('receiptDateFilter');
       const statusEl = document.getElementById('receiptStatusFilter');
@@ -873,11 +918,15 @@
 
     async function openShiftsModal() {
       if (!state.token) return applyLoginGate(false);
-      const data = await (await fetch('/api/shifts', { headers: { Authorization: `Bearer ${state.token}` } })).json();
+      if (!hasPerm('shift')) return setStatus('Missing permission: shift.', true);
+      const canCashDrawer = hasPerm('cash_drawer');
+      const res = await fetch('/api/shifts', { headers: { Authorization: `Bearer ${state.token}` } });
+      const data = await res.json();
+      if (!res.ok) return setStatus(data.error || 'Could not load shifts.', true);
       const current = data.current, history = data.shifts || [];
       let html = !current
         ? `<form id="openShiftForm" class="card"><h3>Open New Shift</h3><div class="grid-2"><input name="opening_float_usd_cents" type="number" min="0" value="10000" required /><button type="submit" class="btn primary">Open Shift</button></div></form>`
-        : `<div class="card"><h3>Active Shift: ${current.shift_code}</h3><div class="shift-metrics"><div><span>Float</span><strong>${formatUsd(current.opening_float_usd_cents)}</strong></div><div><span>Cash</span><strong>${formatUsd(current.cash_paid_usd_cents)}</strong></div><div><span>Tips</span><strong>${formatUsd(current.tips_usd_cents)}</strong></div><div><span>Drops/Outs</span><strong>-${formatUsd((current.cash_drops_usd_cents || 0) + (current.paid_outs_usd_cents || 0))}</strong></div><div><span>Voids</span><strong>${current.voided_count}</strong></div></div><form id="cashEventForm" class="grid-2"><select name="event_type"><option value="DROP">Cash Drop</option><option value="PAID_OUT">Paid-Out</option></select><input name="amount_usd_cents" type="number" min="1" required /><input name="reason" placeholder="Reason" /><button type="submit" class="btn warm">Record</button></form><form id="closeShiftForm" class="card"><h4>Blind Close Shift</h4><div class="grid-2"><input name="counted_cash_usd_cents" type="number" min="0" required /><input name="manager_pin" type="password" placeholder="PIN (1234)" required /><input name="variance_note" placeholder="Variance note" /><button type="submit" class="btn danger">Close Shift</button></div></form></div>`;
+        : `<div class="card"><h3>Active Shift: ${current.shift_code}</h3><div class="shift-metrics"><div><span>Float</span><strong>${formatUsd(current.opening_float_usd_cents)}</strong></div><div><span>Cash</span><strong>${formatUsd(current.cash_paid_usd_cents)}</strong></div><div><span>Tips</span><strong>${formatUsd(current.tips_usd_cents)}</strong></div><div><span>Drops/Outs</span><strong>-${formatUsd((current.cash_drops_usd_cents || 0) + (current.paid_outs_usd_cents || 0))}</strong></div><div><span>Voids</span><strong>${current.voided_count}</strong></div></div><form id="cashEventForm" class="grid-2"><select name="event_type" ${canCashDrawer ? '' : 'disabled'}><option value="DROP">Cash Drop</option><option value="PAID_OUT">Paid-Out</option></select><input name="amount_usd_cents" type="number" min="1" ${canCashDrawer ? '' : 'disabled'} required /><input name="reason" placeholder="Reason" ${canCashDrawer ? '' : 'disabled'} /><button type="submit" class="btn warm" ${canCashDrawer ? '' : 'disabled'}>Record</button></form><form id="closeShiftForm" class="card"><h4>Blind Close Shift</h4><div class="grid-2"><input name="counted_cash_usd_cents" type="number" min="0" required /><input name="manager_pin" type="password" placeholder="PIN (1234)" required /><input name="variance_note" placeholder="Variance note" /><button type="submit" class="btn danger">Close Shift</button></div></form></div>`;
       html += `<div class="held-list"><h4>Recent Shifts</h4>${history.map(s => `<div class="held-card"><div><strong>${s.shift_code}</strong> <span class="status-badge ${s.status === 'OPEN' ? 'completed' : 'voided'}">${s.status}</span><div class="muted small">Sales ${formatUsd(s.completed_sales_usd_cents)} · Tips ${formatUsd(s.tips_usd_cents || 0)}</div></div></div>`).join('')}</div>`;
       el.shiftPanelContent.innerHTML = html;
       document.getElementById('openShiftForm')?.addEventListener('submit', async (e) => { e.preventDefault(); const fd = new FormData(e.target); const r = await fetch('/api/shifts/open', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ opening_float_usd_cents: Number(fd.get('opening_float_usd_cents')) }) }); if (!r.ok) return setStatus((await r.json()).error, true); await loadAllData(); await openShiftsModal(); });
@@ -904,6 +953,7 @@
 
     el.openPaymentBtn.addEventListener('click', () => {
       if (!state.token) return applyLoginGate(false);
+      if (!hasPerm('register')) return setStatus('Missing permission: register.', true);
       if (!state.cart.length) return setStatus('Add items first.', true);
       state.tenders = [{ method: 'CASH', amount_usd_cents: Math.max(1, getTotalCents()), reference_code: '', verified: true }];
       renderTenderRows(); el.paymentModal.classList.remove('hidden');
@@ -938,6 +988,7 @@
     document.querySelectorAll('.menu-btn').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); const t = document.getElementById(`menu-${btn.dataset.menu}`); const open = t.classList.contains('open'); document.querySelectorAll('.dropdown').forEach(d => d.classList.remove('open')); if (!open) t.classList.add('open'); }));
     document.addEventListener('click', () => document.querySelectorAll('.dropdown').forEach(d => d.classList.remove('open')));
     document.querySelectorAll('.dropdown button').forEach(btn => btn.addEventListener('click', async () => {
+      if (btn.disabled) return setStatus(btn.title || 'Action not permitted for your role.', true);
       const a = btn.dataset.action;
       if (a === 'open-fx') openFxModal();
       else if (a === 'open-reports') await openReportsModal();
@@ -974,7 +1025,7 @@
       renderSessionAndShift(); applyLoginGate(false); setStatus(`Signed in as ${state.user.full_name}.`);
     });
     el.addProductForm.addEventListener('submit', async (e) => {
-      e.preventDefault(); if (!state.token) return applyLoginGate(false); const fd = new FormData(el.addProductForm);
+      e.preventDefault(); if (!state.token) return applyLoginGate(false); if (!hasPerm('catalogue')) return setStatus('Missing permission: catalogue.', true); const fd = new FormData(el.addProductForm);
       const res = await fetch('/api/products', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ sku: fd.get('sku'), name: fd.get('name'), price_usd_cents: Number(fd.get('price_usd_cents')), cost_usd_cents: Number(fd.get('cost_usd_cents') || 0), stock_quantity: Number(fd.get('stock_quantity') || 0), station: fd.get('station'), is_pinned: fd.get('is_pinned') === 'on', manager_pin: fd.get('manager_pin') }) });
       const data = await res.json(); if (!res.ok) return setStatus(data.error || 'Could not add product.', true);
       el.addProductForm.reset(); el.addProductForm.classList.add('hidden'); await loadAllData(); setStatus(`Added ${data.product.name}.`);

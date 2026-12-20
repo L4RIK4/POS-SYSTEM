@@ -16,6 +16,22 @@ const ALL_PERMISSIONS = [
 
 const STAFF_ROLES = ['OWNER', 'MANAGER', 'CASHIER', 'BARISTA'];
 
+const ROLE_PERMISSIONS = {
+  OWNER: new Set(ALL_PERMISSIONS),
+  MANAGER: new Set([
+    'register', 'shift', 'cash_drawer', 'customer_screen', 'customer_ad',
+    'stock_adjust', 'catalogue', 'receipts', 'reports', 'fx_rates',
+    'users_roles', 'kds', 'inventory'
+  ]),
+  CASHIER: new Set([
+    'register', 'shift', 'cash_drawer', 'customer_screen', 'customer_ad',
+    'receipts', 'kds'
+  ]),
+  BARISTA: new Set([
+    'register', 'customer_screen', 'kds', 'inventory'
+  ])
+};
+
 const VOID_REASON_CODES = [
   'CUSTOMER_CHANGED_MIND', 'WRONG_ORDER_ENTRY', 'BARISTA_REMAKE',
   'OUT_OF_STOCK', 'PAYMENT_ERROR', 'OTHER'
@@ -45,6 +61,11 @@ function verifyPassword(password, storedHash) {
   const originalBuf = Buffer.from(originalHex, 'hex');
   if (derivedBuf.length !== originalBuf.length) return false;
   return crypto.timingSafeEqual(derivedBuf, originalBuf);
+}
+
+function getUserPermissions(role) {
+  const key = String(role || '').toUpperCase();
+  return [...(ROLE_PERMISSIONS[key] || [])];
 }
 
 function getShopSettingsRow() {
@@ -583,11 +604,17 @@ function requireAuth(req, res, next) {
   next();
 }
 
-function requireManagerOrOwner(req, res, next) {
-  if (!['OWNER', 'MANAGER'].includes(String(req.user?.role || '').toUpperCase())) {
-    return res.status(403).json({ error: 'Manager or Owner role required.' });
-  }
-  next();
+function requirePermission(permission) {
+  return (req, res, next) => {
+    const role = String(req.user?.role || '').toUpperCase();
+    const allowed = ROLE_PERMISSIONS[role];
+    if (!allowed || !allowed.has(permission)) {
+      return res.status(403).json({
+        error: `Missing permission: ${permission} (role ${role || 'UNKNOWN'}).`
+      });
+    }
+    next();
+  };
 }
 
 function getOpenShift() {
@@ -658,11 +685,20 @@ app.post('/api/auth/login', (req, res) => {
   if (user.approval_status !== 'APPROVED') return res.status(403).json({ error: `Account status is ${user.approval_status}.` });
   const token = crypto.randomBytes(32).toString('hex');
   db.prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)').run(token, user.id);
-  res.json({ token, user: { id: user.id, username: user.username, full_name: user.full_name, role: user.role } });
+  res.json({
+    token,
+    user: {
+      id: user.id,
+      username: user.username,
+      full_name: user.full_name,
+      role: user.role,
+      permissions: getUserPermissions(user.role)
+    }
+  });
 });
 
 // Phase 4: Staff Users, Roles & Settings
-app.get('/api/users', requireAuth, requireManagerOrOwner, (req, res) => {
+app.get('/api/users', requireAuth, requirePermission('users_roles'), (req, res) => {
   const users = db.prepare(`
     SELECT id, username, full_name, email, contact_number, role, approval_status, created_at
     FROM users ORDER BY id ASC
@@ -670,7 +706,7 @@ app.get('/api/users', requireAuth, requireManagerOrOwner, (req, res) => {
   res.json({ users, roles: STAFF_ROLES });
 });
 
-app.post('/api/users', requireAuth, requireManagerOrOwner, requireManagerPin, (req, res) => {
+app.post('/api/users', requireAuth, requirePermission('users_roles'), requireManagerPin, (req, res) => {
   const { username, full_name, password, role = 'CASHIER', approval_status = 'APPROVED', email = '', contact_number = '' } = req.body || {};
   const cleanUser = String(username || '').trim().toLowerCase();
   const cleanName = String(full_name || '').trim();
@@ -688,7 +724,7 @@ app.post('/api/users', requireAuth, requireManagerOrOwner, requireManagerPin, (r
   res.status(201).json({ user: db.prepare('SELECT id, username, full_name, role, approval_status FROM users WHERE id = ?').get(id) });
 });
 
-app.patch('/api/users/:id', requireAuth, requireManagerOrOwner, requireManagerPin, (req, res) => {
+app.patch('/api/users/:id', requireAuth, requirePermission('users_roles'), requireManagerPin, (req, res) => {
   const id = Number(req.params.id);
   const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   if (!existing) return res.status(404).json({ error: 'User not found.' });
@@ -704,14 +740,21 @@ app.patch('/api/users/:id', requireAuth, requireManagerOrOwner, requireManagerPi
   res.json({ user: db.prepare('SELECT id, username, full_name, role, approval_status FROM users WHERE id = ?').get(id) });
 });
 
-app.get('/api/settings', requireAuth, (req, res) => {
+app.get('/api/settings', requireAuth, requirePermission('business_settings'), (req, res) => {
   const row = getShopSettingsRow();
   res.json({ id: 1, business_name: row?.business_name || getCurrentBusinessName() });
 });
 
-app.put('/api/settings', requireAuth, requireManagerOrOwner, requireManagerPin, (req, res) => {
+app.put('/api/settings', requireAuth, requirePermission('business_settings'), requireManagerPin, (req, res) => {
   const nextName = String(req.body?.business_name || '').trim() || getCurrentBusinessName();
-  const nextPin = req.body?.new_manager_pin ? String(req.body.new_manager_pin).trim() : getCurrentManagerPin();
+  const hasNewPin = Boolean(req.body?.new_manager_pin && String(req.body.new_manager_pin).trim());
+  if (hasNewPin) {
+    const role = String(req.user?.role || '').toUpperCase();
+    if (!ROLE_PERMISSIONS[role]?.has('pin_manager')) {
+      return res.status(403).json({ error: 'Missing permission: pin_manager.' });
+    }
+  }
+  const nextPin = hasNewPin ? String(req.body.new_manager_pin).trim() : getCurrentManagerPin();
   if (nextPin.length < 4) return res.status(400).json({ error: 'New manager PIN must be at least 4 characters.' });
   db.prepare(`
     UPDATE shop_settings SET business_name = ?, manager_pin = ?, updated_at = datetime('now', '+7 hours')
@@ -722,7 +765,7 @@ app.put('/api/settings', requireAuth, requireManagerOrOwner, requireManagerPin, 
 });
 
 // Phase 4: Reports & CSV Exports
-app.get('/api/reports/summary', requireAuth, (req, res) => {
+app.get('/api/reports/summary', requireAuth, requirePermission('reports'), (req, res) => {
   const dateParam = String(req.query.date || getShopDateString()).trim();
   const salesTotals = db.prepare(`
     SELECT
@@ -767,7 +810,7 @@ app.get('/api/reports/summary', requireAuth, (req, res) => {
   res.json({ date: dateParam, salesTotals, paymentsBreakdown, topItems, wasteSummary, recentAudit });
 });
 
-app.get('/api/reports/export.csv', requireAuth, (req, res) => {
+app.get('/api/reports/export.csv', requireAuth, requirePermission('reports'), (req, res) => {
   const type = String(req.query.type || 'sales').toLowerCase();
   const dateParam = String(req.query.date || getShopDateString()).trim();
   let csv = '';
@@ -806,7 +849,7 @@ app.get('/api/reports/export.csv', requireAuth, (req, res) => {
 
 app.get('/api/currencies', (req, res) => res.json({ currencies: db.prepare('SELECT * FROM currencies ORDER BY code').all() }));
 
-app.put('/api/currencies/:code', requireAuth, requireManagerOrOwner, requireManagerPin, (req, res) => {
+app.put('/api/currencies/:code', requireAuth, requirePermission('fx_rates'), requireManagerPin, (req, res) => {
   const code = String(req.params.code || '').trim().toUpperCase();
   const existing = db.prepare('SELECT * FROM currencies WHERE code = ?').get(code);
   if (!existing) return res.status(404).json({ error: `Currency ${code} not found.` });
@@ -870,7 +913,7 @@ app.get('/api/products', (req, res) => {
   });
 });
 
-app.post('/api/products', requireAuth, requireManagerPin, (req, res) => {
+app.post('/api/products', requireAuth, requirePermission('catalogue'), requireManagerPin, (req, res) => {
   const { sku, name, price_usd_cents = 0, cost_usd_cents = 0, stock_quantity = 0, station = 'ESPRESSO', is_pinned = false } = req.body || {};
   if (!sku || !name) return res.status(400).json({ error: 'sku and name are required.' });
   const normalizedStation = ['ESPRESSO', 'COLD_BAR', 'BAKERY', 'NONE'].includes(String(station).toUpperCase()) ? String(station).toUpperCase() : 'ESPRESSO';
@@ -887,7 +930,7 @@ app.post('/api/products', requireAuth, requireManagerPin, (req, res) => {
   res.status(201).json({ product: created });
 });
 
-app.patch('/api/products/:id/pin', requireAuth, (req, res) => {
+app.patch('/api/products/:id/pin', requireAuth, requirePermission('catalogue'), (req, res) => {
   const id = Number(req.params.id);
   const existing = db.prepare('SELECT id, is_pinned FROM products WHERE id = ? AND is_active = 1').get(id);
   if (!existing) return res.status(404).json({ error: 'Product not found.' });
@@ -897,7 +940,7 @@ app.patch('/api/products/:id/pin', requireAuth, (req, res) => {
 });
 
 // Phase 3: Ingredients, Product + Modifier BOM Recipes, Prep Batches & Waste Logs
-app.get('/api/inventory/overview', requireAuth, (req, res) => {
+app.get('/api/inventory/overview', requireAuth, requirePermission('inventory'), (req, res) => {
   const ingredients = db.prepare('SELECT * FROM ingredients ORDER BY location, name').all();
   const batches = db.prepare(`
     SELECT pb.*, i.name AS ingredient_name
@@ -925,7 +968,7 @@ app.get('/api/inventory/overview', requireAuth, (req, res) => {
   });
 });
 
-app.post('/api/inventory/ingredients', requireAuth, requireManagerPin, (req, res) => {
+app.post('/api/inventory/ingredients', requireAuth, requirePermission('stock_adjust'), requireManagerPin, (req, res) => {
   const { sku, name, unit = 'ml', location = 'BAR', stock_qty = 0, reorder_level = 0, unit_cost_usd_cents = 0 } = req.body || {};
   if (!sku || !name) return res.status(400).json({ error: 'sku and name are required.' });
   const normUnit = ['ml', 'g', 'unit'].includes(unit) ? unit : 'ml';
@@ -939,7 +982,7 @@ app.post('/api/inventory/ingredients', requireAuth, requireManagerPin, (req, res
   res.status(201).json({ ingredient: db.prepare('SELECT * FROM ingredients WHERE id = ?').get(id) });
 });
 
-app.post('/api/inventory/ingredients/:id/restock', requireAuth, (req, res) => {
+app.post('/api/inventory/ingredients/:id/restock', requireAuth, requirePermission('stock_adjust'), (req, res) => {
   const id = Number(req.params.id);
   const qty = Number(req.body?.qty_delta || 0);
   if (!qty) return res.status(400).json({ error: 'qty_delta must be non-zero.' });
@@ -951,7 +994,7 @@ app.post('/api/inventory/ingredients/:id/restock', requireAuth, (req, res) => {
   res.json({ ingredient: db.prepare('SELECT * FROM ingredients WHERE id = ?').get(id) });
 });
 
-app.post('/api/inventory/recipes', requireAuth, requireManagerPin, (req, res) => {
+app.post('/api/inventory/recipes', requireAuth, requirePermission('stock_adjust'), requireManagerPin, (req, res) => {
   const { product_id, ingredient_id, qty_per_unit } = req.body || {};
   if (!product_id || !ingredient_id || Number(qty_per_unit) <= 0) {
     return res.status(400).json({ error: 'product_id, ingredient_id, and positive qty_per_unit are required.' });
@@ -965,7 +1008,7 @@ app.post('/api/inventory/recipes', requireAuth, requireManagerPin, (req, res) =>
   res.json({ ok: true });
 });
 
-app.post('/api/inventory/modifier-recipes', requireAuth, requireManagerPin, (req, res) => {
+app.post('/api/inventory/modifier-recipes', requireAuth, requirePermission('stock_adjust'), requireManagerPin, (req, res) => {
   const { modifier_option_id, ingredient_id, qty_per_unit } = req.body || {};
   if (!modifier_option_id || !ingredient_id || Number(qty_per_unit) <= 0) {
     return res.status(400).json({ error: 'modifier_option_id, ingredient_id, and positive qty_per_unit are required.' });
@@ -979,7 +1022,7 @@ app.post('/api/inventory/modifier-recipes', requireAuth, requireManagerPin, (req
   res.json({ ok: true });
 });
 
-app.post('/api/inventory/batches', requireAuth, (req, res) => {
+app.post('/api/inventory/batches', requireAuth, requirePermission('inventory'), (req, res) => {
   const { name, ingredient_id = null, target_qty, unit = 'ml' } = req.body || {};
   const qty = Number(target_qty || 0);
   if (!name || qty <= 0) return res.status(400).json({ error: 'name and positive target_qty are required.' });
@@ -993,7 +1036,7 @@ app.post('/api/inventory/batches', requireAuth, (req, res) => {
   res.status(201).json({ batch: db.prepare('SELECT * FROM prep_batches WHERE id = ?').get(info.lastInsertRowid) });
 });
 
-app.patch('/api/inventory/batches/:id', requireAuth, (req, res) => {
+app.patch('/api/inventory/batches/:id', requireAuth, requirePermission('inventory'), (req, res) => {
   const id = Number(req.params.id);
   const batch = db.prepare('SELECT * FROM prep_batches WHERE id = ?').get(id);
   if (!batch) return res.status(404).json({ error: 'Batch not found.' });
@@ -1004,7 +1047,7 @@ app.patch('/api/inventory/batches/:id', requireAuth, (req, res) => {
   res.json({ batch: db.prepare('SELECT * FROM prep_batches WHERE id = ?').get(id) });
 });
 
-app.post('/api/inventory/waste', requireAuth, (req, res) => {
+app.post('/api/inventory/waste', requireAuth, requirePermission('inventory'), (req, res) => {
   const { product_id = null, ingredient_id = null, quantity, unit = 'unit', reason_code = 'SPILL', note = '' } = req.body || {};
   const qty = Number(quantity || 0);
   const normReason = WASTE_REASON_CODES.includes(String(reason_code).toUpperCase()) ? String(reason_code).toUpperCase() : 'SPILL';
@@ -1031,12 +1074,12 @@ app.post('/api/inventory/waste', requireAuth, (req, res) => {
 });
 
 // Held orders & tabs
-app.get('/api/orders/held', requireAuth, (req, res) => {
+app.get('/api/orders/held', requireAuth, requirePermission('register'), (req, res) => {
   const rows = db.prepare('SELECT * FROM held_orders ORDER BY kind DESC, updated_at DESC, id DESC').all();
   res.json({ orders: rows.map(r => ({ ...r, payload: JSON.parse(r.payload_json) })) });
 });
 
-app.post('/api/orders/held', requireAuth, (req, res) => {
+app.post('/api/orders/held', requireAuth, requirePermission('register'), (req, res) => {
   const { id, label, kind = 'HOLD', order_type = 'TAKEAWAY', table_label = '', currency_code = 'USD', reusable_cup = false, items = [] } = req.body || {};
   if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'Cart is empty.' });
   const normalizedKind = String(kind).toUpperCase() === 'TAB' ? 'TAB' : 'HOLD';
@@ -1056,18 +1099,18 @@ app.post('/api/orders/held', requireAuth, (req, res) => {
   res.status(201).json({ order: { ...row, payload: JSON.parse(row.payload_json) } });
 });
 
-app.delete('/api/orders/held/:id', requireAuth, (req, res) => {
+app.delete('/api/orders/held/:id', requireAuth, requirePermission('register'), (req, res) => {
   db.prepare('DELETE FROM held_orders WHERE id = ?').run(Number(req.params.id));
   res.json({ ok: true });
 });
 
 // Shifts
-app.get('/api/shifts', requireAuth, (req, res) => {
+app.get('/api/shifts', requireAuth, requirePermission('shift'), (req, res) => {
   const summaries = db.prepare('SELECT id FROM shifts ORDER BY id DESC LIMIT 25').all().map(r => computeShiftSummary(r.id));
   res.json({ current: summaries.find(s => s.status === 'OPEN') || null, shifts: summaries });
 });
 
-app.post('/api/shifts/open', requireAuth, (req, res) => {
+app.post('/api/shifts/open', requireAuth, requirePermission('shift'), (req, res) => {
   const existing = getOpenShift();
   if (existing) return res.status(409).json({ error: `Shift ${existing.shift_code} is already open.` });
   const openingFloat = Math.max(0, Math.round(Number(req.body?.opening_float_usd_cents || 0)));
@@ -1078,7 +1121,7 @@ app.post('/api/shifts/open', requireAuth, (req, res) => {
   res.status(201).json({ shift: computeShiftSummary(shiftId) });
 });
 
-app.post('/api/shifts/cash-event', requireAuth, (req, res) => {
+app.post('/api/shifts/cash-event', requireAuth, requirePermission('cash_drawer'), (req, res) => {
   const openShift = getOpenShift();
   if (!openShift) return res.status(400).json({ error: 'No open shift.' });
   const eventType = String(req.body?.event_type || '').toUpperCase();
@@ -1094,7 +1137,7 @@ app.post('/api/shifts/cash-event', requireAuth, (req, res) => {
   res.json({ shift: computeShiftSummary(openShift.id) });
 });
 
-app.post('/api/shifts/close', requireAuth, requireManagerPin, (req, res) => {
+app.post('/api/shifts/close', requireAuth, requirePermission('shift'), requireManagerPin, (req, res) => {
   const openShift = getOpenShift();
   if (!openShift) return res.status(400).json({ error: 'No open shift to close.' });
   const countedCash = Math.max(0, Math.round(Number(req.body?.counted_cash_usd_cents || 0)));
@@ -1111,7 +1154,7 @@ app.post('/api/shifts/close', requireAuth, requireManagerPin, (req, res) => {
 });
 
 // Receipts & Voids (with date, status, and payment_method filters)
-app.get('/api/receipts', requireAuth, (req, res) => {
+app.get('/api/receipts', requireAuth, requirePermission('receipts'), (req, res) => {
   const dateParam = String(req.query.date || '').trim();
   const statusParam = String(req.query.status || '').trim().toUpperCase();
   const methodParam = String(req.query.payment_method || '').trim().toUpperCase();
@@ -1161,7 +1204,7 @@ app.get('/api/receipts/:receiptNumber', (req, res) => {
   res.json({ businessName: getCurrentBusinessName(), sale, payments, items: items.map(it => ({ ...it, modifiers: mods.filter(m => m.sale_item_id === it.id) })) });
 });
 
-app.patch('/api/sales/:id/verify-payment', requireAuth, (req, res) => {
+app.patch('/api/sales/:id/verify-payment', requireAuth, requirePermission('receipts'), (req, res) => {
   const saleId = Number(req.params.id);
   db.prepare('UPDATE sale_payments SET verified = 1 WHERE sale_id = ?').run(saleId);
   db.prepare("UPDATE sales SET payment_status = 'PAID' WHERE id = ?").run(saleId);
@@ -1169,7 +1212,7 @@ app.patch('/api/sales/:id/verify-payment', requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
-app.post('/api/sales/:id/void', requireAuth, requireManagerPin, (req, res) => {
+app.post('/api/sales/:id/void', requireAuth, requirePermission('receipts'), requireManagerPin, (req, res) => {
   const saleId = Number(req.params.id);
   const reasonCode = String(req.body?.reason_code || '').toUpperCase();
   const note = String(req.body?.note || '').trim();
@@ -1205,7 +1248,7 @@ app.post('/api/sales/:id/void', requireAuth, requireManagerPin, (req, res) => {
 });
 
 // Checkout
-app.post('/api/sales', requireAuth, (req, res) => {
+app.post('/api/sales', requireAuth, requirePermission('register'), (req, res) => {
   const { currency_code = 'USD', order_type = 'TAKEAWAY', table_label = '', reusable_cup = false, tip_usd_cents = 0, payments = [], held_order_id = null, items = [] } = req.body || {};
   const normalizedOrderType = String(order_type).toUpperCase() === 'DINE_IN' ? 'DINE_IN' : 'TAKEAWAY';
   const cleanTableLabel = normalizedOrderType === 'DINE_IN' ? String(table_label || '').trim() : '';
@@ -1330,7 +1373,7 @@ app.post('/api/sales', requireAuth, (req, res) => {
   res.status(201).json({ sale: result });
 });
 
-app.get('/api/kds/tickets', requireAuth, (req, res) => {
+app.get('/api/kds/tickets', requireAuth, requirePermission('kds'), (req, res) => {
   const station = String(req.query.station || '').toUpperCase();
   const valid = ['ESPRESSO', 'COLD_BAR', 'BAKERY'];
   const rows = valid.includes(station)
@@ -1339,7 +1382,7 @@ app.get('/api/kds/tickets', requireAuth, (req, res) => {
   res.json({ tickets: rows.map(r => ({ ...r, items: JSON.parse(r.items_json) })) });
 });
 
-app.patch('/api/kds/tickets/:id/status', requireAuth, (req, res) => {
+app.patch('/api/kds/tickets/:id/status', requireAuth, requirePermission('kds'), (req, res) => {
   const status = String(req.body?.status || '').toUpperCase();
   if (!['QUEUED', 'PREPARING', 'READY', 'SERVED'].includes(status)) return res.status(400).json({ error: 'Invalid ticket status.' });
   const id = Number(req.params.id);
