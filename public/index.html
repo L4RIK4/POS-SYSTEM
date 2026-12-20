@@ -191,6 +191,31 @@
   <div id="receiptsModal" class="modal hidden">
     <div class="modal-card modal-wide">
       <div class="modal-head"><h3>Sequential Receipts & Voids</h3><button type="button" id="closeReceiptsBtn" class="btn subtle">✕</button></div>
+      <div class="grid-2" id="receiptsFilterBar">
+        <label class="field"><span>Date</span><input id="receiptDateFilter" type="date" /></label>
+        <label class="field"><span>Status</span>
+          <select id="receiptStatusFilter">
+            <option value="ALL">All Statuses</option>
+            <option value="COMPLETED">COMPLETED</option>
+            <option value="VOIDED">VOIDED</option>
+            <option value="REFUNDED">REFUNDED</option>
+          </select>
+        </label>
+        <label class="field"><span>Payment Method</span>
+          <select id="receiptMethodFilter">
+            <option value="ALL">All Methods</option>
+            <option value="CASH">CASH</option>
+            <option value="CARD">CARD</option>
+            <option value="QR_PAY">QR_PAY</option>
+            <option value="BANK_TRANSFER">BANK_TRANSFER</option>
+            <option value="GIFT_CARD">GIFT_CARD</option>
+          </select>
+        </label>
+        <div class="row-actions">
+          <button type="button" id="applyReceiptFiltersBtn" class="btn primary">Filter</button>
+          <button type="button" id="resetReceiptFiltersBtn" class="btn subtle">Reset</button>
+        </div>
+      </div>
       <div id="receiptsList" class="held-list"></div>
     </div>
   </div>
@@ -768,21 +793,81 @@
       el.heldModal.classList.remove('hidden');
     }
 
-    async function openReceiptsModal() {
+    async function openReceiptsModal(filters = null) {
       if (!state.token) return applyLoginGate(false);
-      const data = await (await fetch('/api/receipts', { headers: { Authorization: `Bearer ${state.token}` } })).json();
-      const receipts = data.receipts || [], reasons = data.voidReasonCodes || ['CUSTOMER_CHANGED_MIND', 'OTHER'];
-      el.receiptsList.innerHTML = receipts.length ? receipts.map(r => `<div class="held-card"><div><strong>${r.receipt_number}</strong> <span class="status-badge ${r.status.toLowerCase()}">${r.status}</span> <span class="status-badge ${r.payment_status === 'PAID' ? 'completed' : 'voided'}">${r.payment_status || 'PAID'}</span><div class="muted small">${formatUsd(r.total_usd_cents)} · Tip ${formatUsd(r.tip_usd_cents || 0)}</div></div><div class="row-actions">${r.payment_status === 'PENDING_VERIFICATION' && r.status === 'COMPLETED' ? `<button type="button" class="btn warm" data-verify="${r.id}">Verify</button>` : ''}<a class="btn subtle" href="/receipt.html?r=${encodeURIComponent(r.receipt_number)}" target="_blank">Print</a>${r.status === 'COMPLETED' ? `<button type="button" class="btn danger" data-void="${r.id}">Void</button>` : ''}</div></div>`).join('') : '<div class="empty">No receipts recorded yet.</div>';
-      el.receiptsList.querySelectorAll('[data-verify]').forEach(btn => btn.addEventListener('click', async () => { await fetch(`/api/sales/${btn.dataset.verify}/verify-payment`, { method: 'PATCH', headers: { Authorization: `Bearer ${state.token}` } }); openReceiptsModal(); }));
+
+      const dateEl = document.getElementById('receiptDateFilter');
+      const statusEl = document.getElementById('receiptStatusFilter');
+      const methodEl = document.getElementById('receiptMethodFilter');
+
+      if (filters) {
+        if (dateEl && filters.date !== undefined) dateEl.value = filters.date;
+        if (statusEl && filters.status !== undefined) statusEl.value = filters.status;
+        if (methodEl && filters.payment_method !== undefined) methodEl.value = filters.payment_method;
+      }
+
+      const params = new URLSearchParams();
+      const dateVal = dateEl?.value || '';
+      const statusVal = statusEl?.value || 'ALL';
+      const methodVal = methodEl?.value || 'ALL';
+      if (dateVal) params.set('date', dateVal);
+      if (statusVal && statusVal !== 'ALL') params.set('status', statusVal);
+      if (methodVal && methodVal !== 'ALL') params.set('payment_method', methodVal);
+
+      const qs = params.toString();
+      const data = await (await fetch(`/api/receipts${qs ? `?${qs}` : ''}`, {
+        headers: { Authorization: `Bearer ${state.token}` }
+      })).json();
+
+      const receipts = data.receipts || [];
+      const reasons = data.voidReasonCodes || ['CUSTOMER_CHANGED_MIND', 'OTHER'];
+
+      if (methodEl && Array.isArray(data.paymentMethods) && data.paymentMethods.length) {
+        const current = methodEl.value || 'ALL';
+        methodEl.innerHTML = `<option value="ALL">All Methods</option>` +
+          data.paymentMethods.map(m => `<option value="${m}" ${current === m ? 'selected' : ''}>${m}</option>`).join('');
+      }
+
+      el.receiptsList.innerHTML = receipts.length ? receipts.map(r => `
+        <div class="held-card">
+          <div>
+            <strong>${r.receipt_number}</strong>
+            <span class="status-badge ${r.status.toLowerCase()}">${r.status}</span>
+            <span class="status-badge ${r.payment_status === 'PAID' ? 'completed' : 'voided'}">${r.payment_status || 'PAID'}</span>
+            <div class="muted small">${formatUsd(r.total_usd_cents)} · Tip ${formatUsd(r.tip_usd_cents || 0)} · ${r.created_at}</div>
+          </div>
+          <div class="row-actions">
+            ${r.payment_status === 'PENDING_VERIFICATION' && r.status === 'COMPLETED' ? `<button type="button" class="btn warm" data-verify="${r.id}">Verify</button>` : ''}
+            <a class="btn subtle" href="/receipt.html?r=${encodeURIComponent(r.receipt_number)}" target="_blank">Print</a>
+            ${r.status === 'COMPLETED' ? `<button type="button" class="btn danger" data-void="${r.id}">Void</button>` : ''}
+          </div>
+        </div>
+      `).join('') : '<div class="empty">No receipts match these filters.</div>';
+
+      el.receiptsList.querySelectorAll('[data-verify]').forEach(btn => btn.addEventListener('click', async () => {
+        await fetch(`/api/sales/${btn.dataset.verify}/verify-payment`, { method: 'PATCH', headers: { Authorization: `Bearer ${state.token}` } });
+        openReceiptsModal();
+      }));
+
       el.receiptsList.querySelectorAll('[data-void]').forEach(btn => btn.addEventListener('click', async () => {
         const reasonCode = prompt(`Void reason code:\n${reasons.join(', ')}`, reasons[0]); if (!reasonCode) return;
         const pin = prompt('Manager PIN (default 1234):', '1234'); if (!pin) return;
         const note = prompt('Optional note:', '') || '';
-        const voidRes = await fetch(`/api/sales/${btn.dataset.void}/void`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ reason_code: reasonCode.trim(), note, manager_pin: pin }) });
+        const voidRes = await fetch(`/api/sales/${btn.dataset.void}/void`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+          body: JSON.stringify({ reason_code: reasonCode.trim(), note, manager_pin: pin })
+        });
         const voidData = await voidRes.json();
         if (!voidRes.ok) return setStatus(voidData.error || 'Void failed.', true);
-        await loadAllData(); await openReceiptsModal(); setStatus(`Voided ${voidData.sale.receipt_number}.`);
+        await loadAllData();
+        await openReceiptsModal();
+        setStatus(`Voided ${voidData.sale.receipt_number}.`);
       }));
+
+      document.getElementById('applyReceiptFiltersBtn')?.addEventListener('click', () => openReceiptsModal(), { once: true });
+      document.getElementById('resetReceiptFiltersBtn')?.addEventListener('click', () => openReceiptsModal({ date: '', status: 'ALL', payment_method: 'ALL' }), { once: true });
+
       el.receiptsModal.classList.remove('hidden');
     }
 

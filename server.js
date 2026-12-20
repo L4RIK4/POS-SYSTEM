@@ -1110,10 +1110,46 @@ app.post('/api/shifts/close', requireAuth, requireManagerPin, (req, res) => {
   res.json({ shift: closed });
 });
 
-// Receipts & Voids
+// Receipts & Voids (with date, status, and payment_method filters)
 app.get('/api/receipts', requireAuth, (req, res) => {
-  const rows = db.prepare(`SELECT s.*, u.full_name AS cashier_name FROM sales s LEFT JOIN users u ON u.id = s.cashier_id ORDER BY s.id DESC LIMIT 50`).all();
-  res.json({ receipts: rows, voidReasonCodes: VOID_REASON_CODES });
+  const dateParam = String(req.query.date || '').trim();
+  const statusParam = String(req.query.status || '').trim().toUpperCase();
+  const methodParam = String(req.query.payment_method || '').trim().toUpperCase();
+
+  const clauses = [];
+  const params = [];
+
+  if (dateParam) {
+    clauses.push('substr(s.created_at, 1, 10) = ?');
+    params.push(dateParam);
+  }
+  if (statusParam && statusParam !== 'ALL') {
+    clauses.push('s.status = ?');
+    params.push(statusParam);
+  }
+  if (methodParam && methodParam !== 'ALL') {
+    clauses.push(`EXISTS (
+      SELECT 1 FROM sale_payments sp
+      WHERE sp.sale_id = s.id AND sp.method = ?
+    )`);
+    params.push(methodParam);
+  }
+
+  const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const rows = db.prepare(`
+    SELECT s.*, u.full_name AS cashier_name
+    FROM sales s
+    LEFT JOIN users u ON u.id = s.cashier_id
+    ${whereSql}
+    ORDER BY s.id DESC
+    LIMIT 100
+  `).all(...params);
+
+  res.json({
+    receipts: rows,
+    voidReasonCodes: VOID_REASON_CODES,
+    paymentMethods: PAYMENT_METHODS
+  });
 });
 
 app.get('/api/receipts/:receiptNumber', (req, res) => {
