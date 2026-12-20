@@ -806,6 +806,40 @@ app.get('/api/reports/export.csv', requireAuth, (req, res) => {
 
 app.get('/api/currencies', (req, res) => res.json({ currencies: db.prepare('SELECT * FROM currencies ORDER BY code').all() }));
 
+app.put('/api/currencies/:code', requireAuth, requireManagerOrOwner, requireManagerPin, (req, res) => {
+  const code = String(req.params.code || '').trim().toUpperCase();
+  const existing = db.prepare('SELECT * FROM currencies WHERE code = ?').get(code);
+  if (!existing) return res.status(404).json({ error: `Currency ${code} not found.` });
+
+  const nextSymbol = String(req.body?.symbol ?? existing.symbol).trim() || existing.symbol;
+  const nextDecimals = Math.round(Number(req.body?.decimals ?? existing.decimals));
+  const nextRate = Math.round(Number(req.body?.rate_per_usd_unit ?? existing.rate_per_usd_unit));
+  const nextStep = Math.round(Number(req.body?.cash_rounding_step ?? existing.cash_rounding_step));
+
+  if (!Number.isFinite(nextDecimals) || nextDecimals < 0 || nextDecimals > 4) {
+    return res.status(400).json({ error: 'decimals must be between 0 and 4.' });
+  }
+  if (!Number.isFinite(nextRate) || nextRate <= 0) {
+    return res.status(400).json({ error: 'rate_per_usd_unit must be greater than 0.' });
+  }
+  if (!Number.isFinite(nextStep) || nextStep < 1) {
+    return res.status(400).json({ error: 'cash_rounding_step must be at least 1.' });
+  }
+
+  const finalRate = code === 'USD' ? 100 : nextRate;
+  const finalDecimals = code === 'USD' ? 2 : nextDecimals;
+
+  db.prepare(`
+    UPDATE currencies
+    SET symbol = ?, decimals = ?, rate_per_usd_unit = ?, cash_rounding_step = ?
+    WHERE code = ?
+  `).run(nextSymbol, finalDecimals, finalRate, nextStep, code);
+
+  writeAudit(req.user.id, 'FX_UPDATE', 'currency', code, `rate=${finalRate} step=${nextStep} dec=${finalDecimals}`);
+  const updated = db.prepare('SELECT * FROM currencies WHERE code = ?').get(code);
+  res.json({ currency: updated });
+});
+
 app.get('/api/modifiers', (req, res) => {
   const groups = db.prepare('SELECT * FROM modifier_groups ORDER BY sort_order, id').all();
   const options = db.prepare('SELECT * FROM modifier_options WHERE is_active = 1 ORDER BY id').all();

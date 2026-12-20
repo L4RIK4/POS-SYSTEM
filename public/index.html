@@ -34,6 +34,7 @@
         <button type="button" class="menu-btn" data-menu="admin">Admin ▾</button>
         <div class="dropdown" id="menu-admin">
           <button type="button" data-action="open-inventory">BOM Inventory, Batches & Waste</button>
+          <button type="button" data-action="open-fx">FX Rates & Rounding</button>
           <button type="button" data-action="open-settings">Shop Name & Manager PIN</button>
           <button type="button" data-action="toggle-product-form">Add Menu Item</button>
           <button type="button" data-action="refresh-data">Refresh Catalog, FX & Modifiers</button>
@@ -121,6 +122,24 @@
       <div id="statusMessage" class="status-msg" role="status"></div>
     </aside>
   </main>
+
+  <!-- FX Rates & Rounding Modal -->
+  <div id="fxModal" class="modal hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <div>
+          <h3>FX Rates & Cash Rounding</h3>
+          <div class="muted small">Rate is currency units per $1.00 USD (e.g. KHR = 4100, PHP = 5800, USD = 100).</div>
+        </div>
+        <button type="button" id="closeFxBtn" class="btn subtle">✕</button>
+      </div>
+      <div id="fxList" class="mod-groups"></div>
+      <div class="field">
+        <span>Manager PIN</span>
+        <input id="fxManagerPin" type="password" placeholder="1234" />
+      </div>
+    </div>
+  </div>
 
   <!-- Phase 4 Reports Modal -->
   <div id="reportsModal" class="modal hidden">
@@ -240,6 +259,7 @@
       paymentModal: document.getElementById('paymentModal'), paymentRows: document.getElementById('paymentRows'), payDueLabel: document.getElementById('payDueLabel'),
       closePaymentBtn: document.getElementById('closePaymentBtn'), addTenderBtn: document.getElementById('addTenderBtn'), confirmSaleBtn: document.getElementById('confirmSaleBtn'),
       clearCartBtn: document.getElementById('clearCartBtn'), statusMessage: document.getElementById('statusMessage'),
+      fxModal: document.getElementById('fxModal'), fxList: document.getElementById('fxList'), fxManagerPin: document.getElementById('fxManagerPin'), closeFxBtn: document.getElementById('closeFxBtn'),
       reportsModal: document.getElementById('reportsModal'), reportsContent: document.getElementById('reportsContent'), closeReportsBtn: document.getElementById('closeReportsBtn'),
       usersModal: document.getElementById('usersModal'), usersContent: document.getElementById('usersContent'), closeUsersBtn: document.getElementById('closeUsersBtn'),
       settingsModal: document.getElementById('settingsModal'), settingsForm: document.getElementById('settingsForm'), closeSettingsBtn: document.getElementById('closeSettingsBtn'),
@@ -259,7 +279,7 @@
     function formatConverted(usdCents) {
       const cur = getCurrency();
       const raw = (Number(usdCents || 0) / 100) * (Number(cur.rate_per_usd_unit || 100) / 100);
-      const step = Number(cur.cash_rounding_step || 1);
+      const step = Math.max(1, Number(cur.cash_rounding_step || 1));
       const rounded = cur.decimals === 0 ? Math.round(raw / step) * step : raw;
       return `${cur.symbol} ${rounded.toLocaleString(undefined, { minimumFractionDigits: cur.decimals, maximumFractionDigits: cur.decimals })}`;
     }
@@ -307,6 +327,58 @@
 
     function renderCurrencies() {
       el.currencySelect.innerHTML = state.currencies.map(c => `<option value="${c.code}" ${c.code === state.currencyCode ? 'selected' : ''}>${c.code} (${c.symbol})</option>`).join('');
+    }
+
+    function openFxModal() {
+      if (!state.token) return applyLoginGate(false);
+      const ordered = ['USD', 'KHR', 'PHP']
+        .map(code => state.currencies.find(c => c.code === code))
+        .filter(Boolean)
+        .concat(state.currencies.filter(c => !['USD', 'KHR', 'PHP'].includes(c.code)));
+
+      el.fxList.innerHTML = ordered.map(c => `
+        <form class="card fx-row-form" data-code="${c.code}">
+          <div class="panel-header">
+            <strong>${c.code}</strong>
+            <span class="muted small">${c.code === 'USD' ? 'Base currency (rate locked at 100)' : 'Editable FX & cash rounding'}</span>
+          </div>
+          <div class="grid-2">
+            <label class="field"><span>Symbol</span><input name="symbol" value="${c.symbol}" required /></label>
+            <label class="field"><span>Decimals (0-4)</span><input name="decimals" type="number" min="0" max="4" value="${c.decimals}" ${c.code === 'USD' ? 'disabled' : ''} required /></label>
+            <label class="field"><span>Rate per $1 USD (×100)</span><input name="rate_per_usd_unit" type="number" min="1" value="${c.rate_per_usd_unit}" ${c.code === 'USD' ? 'disabled' : ''} required /></label>
+            <label class="field"><span>Cash Rounding Step</span><input name="cash_rounding_step" type="number" min="1" value="${c.cash_rounding_step}" required /></label>
+          </div>
+          <button type="submit" class="btn primary">Save ${c.code}</button>
+        </form>
+      `).join('');
+
+      el.fxList.querySelectorAll('.fx-row-form').forEach(form => {
+        form.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const pin = el.fxManagerPin.value.trim();
+          if (!pin) return setStatus('Enter Manager PIN before saving FX rates.', true);
+          const code = form.dataset.code;
+          const fd = new FormData(form);
+          const payload = {
+            symbol: fd.get('symbol'),
+            decimals: Number(fd.get('decimals') ?? 2),
+            rate_per_usd_unit: Number(fd.get('rate_per_usd_unit') ?? 100),
+            cash_rounding_step: Number(fd.get('cash_rounding_step') ?? 1),
+            manager_pin: pin
+          };
+          const res = await fetch(`/api/currencies/${encodeURIComponent(code)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+            body: JSON.stringify(payload)
+          });
+          const data = await res.json();
+          if (!res.ok) return setStatus(data.error || 'Could not update currency.', true);
+          await loadAllData();
+          openFxModal();
+          setStatus(`Updated ${code} FX settings.`);
+        });
+      });
+      el.fxModal.classList.remove('hidden');
     }
 
     function renderProducts() {
@@ -769,6 +841,7 @@
     document.querySelectorAll('.tip-chip').forEach(btn => btn.addEventListener('click', () => { state.customTipCents = null; el.customTipCents.value = ''; state.tipPct = Number(btn.dataset.tipPct); document.querySelectorAll('.tip-chip').forEach(c => c.classList.toggle('active', c === btn)); renderCart(); syncCustomerDisplay(); }));
     el.customTipCents.addEventListener('input', () => { state.customTipCents = el.customTipCents.value; document.querySelectorAll('.tip-chip').forEach(c => c.classList.remove('active')); renderCart(); syncCustomerDisplay(); });
     el.holdOrderBtn.addEventListener('click', () => saveHeldOrder('HOLD')); el.saveTabBtn.addEventListener('click', () => saveHeldOrder('TAB'));
+    el.closeFxBtn.addEventListener('click', () => el.fxModal.classList.add('hidden'));
     el.closeReportsBtn.addEventListener('click', () => el.reportsModal.classList.add('hidden'));
     el.closeUsersBtn.addEventListener('click', () => el.usersModal.classList.add('hidden'));
     el.closeSettingsBtn.addEventListener('click', () => el.settingsModal.classList.add('hidden'));
@@ -781,7 +854,8 @@
     document.addEventListener('click', () => document.querySelectorAll('.dropdown').forEach(d => d.classList.remove('open')));
     document.querySelectorAll('.dropdown button').forEach(btn => btn.addEventListener('click', async () => {
       const a = btn.dataset.action;
-      if (a === 'open-reports') await openReportsModal();
+      if (a === 'open-fx') openFxModal();
+      else if (a === 'open-reports') await openReportsModal();
       else if (a === 'open-users') await openUsersModal();
       else if (a === 'open-settings') await openSettingsModal();
       else if (a === 'open-inventory') await openInventoryModal();
