@@ -288,6 +288,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS shifts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     shift_code TEXT NOT NULL UNIQUE,
+    currency_code TEXT NOT NULL DEFAULT 'USD' REFERENCES currencies(code),
     opened_by INTEGER NOT NULL REFERENCES users(id),
     closed_by INTEGER REFERENCES users(id),
     opening_float_usd_cents INTEGER NOT NULL DEFAULT 0 CHECK (opening_float_usd_cents >= 0),
@@ -426,6 +427,7 @@ ensureColumn('users', 'must_change_password', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('categories', 'default_station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
 ensureColumn('products', 'station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
 ensureColumn('products', 'is_pinned', 'INTEGER NOT NULL DEFAULT 0');
+ensureColumn('shifts', 'currency_code', "TEXT NOT NULL DEFAULT 'USD'");
 ensureColumn('shifts', 'closed_by', 'INTEGER REFERENCES users(id)');
 ensureColumn('shifts', 'opening_float_usd_cents', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('shifts', 'cash_drops_usd_cents', 'INTEGER NOT NULL DEFAULT 0');
@@ -653,6 +655,7 @@ function computeShiftSummary(shiftId) {
 
   return {
     ...shift,
+    currency_code: String(shift.currency_code || 'USD').toUpperCase(),
     completed_count: Number(salesAgg.completed_count || 0),
     completed_sales_usd_cents: Number(salesAgg.completed_sales_usd_cents || 0),
     tips_usd_cents: Number(salesAgg.tips_usd_cents || 0),
@@ -763,7 +766,6 @@ app.patch('/api/users/:id', requireAuth, requirePermission('users_roles'), requi
   res.json({ user: db.prepare('SELECT id, username, full_name, role, approval_status, must_change_password FROM users WHERE id = ?').get(id) });
 });
 
-// Admin-only password reset for OTHER users (no self-service endpoint)
 app.post('/api/users/:id/reset-password', requireAuth, requirePermission('users_roles'), requireManagerPin, (req, res) => {
   const targetId = Number(req.params.id);
   const actorId = Number(req.user.id);
@@ -795,7 +797,6 @@ app.post('/api/users/:id/reset-password', requireAuth, requirePermission('users_
   res.json({ ok: true, username: target.username, must_change_password: Boolean(forceChange) });
 });
 
-// Admin-only session revocation
 app.post('/api/users/:id/revoke-sessions', requireAuth, requirePermission('users_roles'), requireManagerPin, (req, res) => {
   const targetId = Number(req.params.id);
   const actorRole = String(req.user.role || '').toUpperCase();
@@ -1185,10 +1186,13 @@ app.post('/api/shifts/open', requireAuth, requirePermission('shift'), (req, res)
   const existing = getOpenShift();
   if (existing) return res.status(409).json({ error: `Shift ${existing.shift_code} is already open.` });
   const openingFloat = Math.max(0, Math.round(Number(req.body?.opening_float_usd_cents || 0)));
+  const requestedCur = String(req.body?.currency_code || 'USD').trim().toUpperCase();
+  const validCur = db.prepare('SELECT code FROM currencies WHERE code = ?').get(requestedCur);
+  const currencyCode = validCur ? validCur.code : 'USD';
   const shiftCode = `SHF-${getShopCompactDateString()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
-  const info = db.prepare('INSERT INTO shifts (shift_code, opened_by, opening_float_usd_cents) VALUES (?, ?, ?)').run(shiftCode, req.user.id, openingFloat);
+  const info = db.prepare('INSERT INTO shifts (shift_code, currency_code, opened_by, opening_float_usd_cents) VALUES (?, ?, ?, ?)').run(shiftCode, currencyCode, req.user.id, openingFloat);
   const shiftId = Number(info.lastInsertRowid);
-  writeAudit(req.user.id, 'SHIFT_OPEN', 'shift', shiftId, `${shiftCode} float=${openingFloat}`);
+  writeAudit(req.user.id, 'SHIFT_OPEN', 'shift', shiftId, `${shiftCode} cur=${currencyCode} float=${openingFloat}`);
   res.status(201).json({ shift: computeShiftSummary(shiftId) });
 });
 
@@ -1328,6 +1332,7 @@ app.post('/api/sales', requireAuth, requirePermission('register'), (req, res) =>
   if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: 'At least one item is required.' });
 
   const openShift = getOpenShift();
+  const effectiveCurrencyCode = openShift?.currency_code ? String(openShift.currency_code).toUpperCase() : String(currency_code || 'USD').toUpperCase();
   const cupRule = db.prepare("SELECT discount_usd_cents FROM upsell_rules WHERE rule_type = 'REUSABLE_CUP' AND is_active = 1 LIMIT 1").get();
   const cupDiscountCents = hasReusableCup && cupRule ? Math.abs(Number(cupRule.discount_usd_cents || 25)) : 0;
   const findOption = db.prepare('SELECT * FROM modifier_options WHERE id = ? AND is_active = 1');
@@ -1402,7 +1407,7 @@ app.post('/api/sales', requireAuth, requirePermission('register'), (req, res) =>
     const saleInfo = db.prepare(`
       INSERT INTO sales (receipt_number, shift_id, cashier_id, currency_code, order_type, table_label, reusable_cup, subtotal_usd_cents, discount_usd_cents, tip_usd_cents, total_usd_cents, payment_status)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(receiptNumber, openShift ? openShift.id : null, req.user.id, String(currency_code).toUpperCase(), normalizedOrderType, cleanTableLabel, hasReusableCup ? 1 : 0, subtotalUsdCents, discountUsdCents, tipCents, totalUsdCents, paymentStatus);
+    `).run(receiptNumber, openShift ? openShift.id : null, req.user.id, effectiveCurrencyCode, normalizedOrderType, cleanTableLabel, hasReusableCup ? 1 : 0, subtotalUsdCents, discountUsdCents, tipCents, totalUsdCents, paymentStatus);
     const saleId = Number(saleInfo.lastInsertRowid);
 
     const insertPayment = db.prepare(`INSERT INTO sale_payments (sale_id, method, amount_usd_cents, reference_code, verified) VALUES (?, ?, ?, ?, ?)`);
@@ -1434,7 +1439,7 @@ app.post('/api/sales', requireAuth, requirePermission('register'), (req, res) =>
 
     return {
       id: saleId, receipt_number: receiptNumber, shift_id: openShift ? openShift.id : null,
-      order_type: normalizedOrderType, table_label: cleanTableLabel,
+      currency_code: effectiveCurrencyCode, order_type: normalizedOrderType, table_label: cleanTableLabel,
       subtotal_usd_cents: subtotalUsdCents, discount_usd_cents: discountUsdCents,
       tip_usd_cents: tipCents, total_usd_cents: totalUsdCents, payment_status: paymentStatus,
       change_usd_cents: Math.max(0, paidTotal - totalUsdCents), tickets

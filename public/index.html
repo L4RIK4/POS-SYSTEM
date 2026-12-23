@@ -335,14 +335,20 @@
       el.saveTabBtn.disabled = Boolean(state.token) && !hasPerm('register');
     }
     function getCurrency() { return state.currencies.find(c => c.code === state.currencyCode) || { code: 'USD', symbol: '$', decimals: 2, rate_per_usd_unit: 100, cash_rounding_step: 1 }; }
+    function getShiftCurrency() {
+      const shiftCur = state.openShift?.currency_code;
+      if (!shiftCur) return getCurrency();
+      return state.currencies.find(c => c.code === shiftCur) || getCurrency();
+    }
     function formatUsd(cents) { return `$${(Number(cents || 0) / 100).toFixed(2)}`; }
-    function formatConverted(usdCents) {
-      const cur = getCurrency();
+    function formatCurrencyValue(usdCents, cur) {
       const raw = (Number(usdCents || 0) / 100) * (Number(cur.rate_per_usd_unit || 100) / 100);
       const step = Math.max(1, Number(cur.cash_rounding_step || 1));
       const rounded = cur.decimals === 0 ? Math.round(raw / step) * step : raw;
       return `${cur.symbol} ${rounded.toLocaleString(undefined, { minimumFractionDigits: cur.decimals, maximumFractionDigits: cur.decimals })}`;
     }
+    function formatConverted(usdCents) { return formatCurrencyValue(usdCents, getCurrency()); }
+    function formatShiftMoney(usdCents) { return formatCurrencyValue(usdCents, getShiftCurrency()); }
     function getLineUnitCents(line) { return Number(line.product.price_usd_cents || 0) + Number(line.modDeltaPerUnit || 0); }
     function getSubtotalCents() { return state.cart.reduce((s, l) => s + getLineUnitCents(l) * l.quantity, 0); }
     function getCupDiscountCents() {
@@ -357,8 +363,9 @@
     function getTotalCents() { return Math.max(0, getSubtotalCents() - getCupDiscountCents()) + getTipCents(); }
 
     function syncCustomerDisplay(lastReceipt = null) {
+      const activeCur = getShiftCurrency();
       const payload = {
-        updatedAt: Date.now(), currency: getCurrency(), orderType: state.orderType, tableLabel: state.tableLabel, tabLabel: state.activeHeldLabel,
+        updatedAt: Date.now(), currency: activeCur, orderType: state.orderType, tableLabel: state.tableLabel, tabLabel: state.activeHeldLabel,
         discountUsdCents: getCupDiscountCents(), tipUsdCents: getTipCents(), subtotalUsdCents: getSubtotalCents(), totalUsdCents: getTotalCents(),
         items: state.cart.map(l => ({ id: l.product.id, name: l.product.name, quantity: l.quantity, unit_usd_cents: getLineUnitCents(l), modifiers: l.modifiers.map(m => m.name) })),
         lastReceipt
@@ -378,16 +385,21 @@
 
     function renderSessionAndShift() {
       el.sessionPill.textContent = state.user ? `${state.user.full_name} (${state.user.role})` : 'Guest (Not signed in)';
+      const shiftCur = state.openShift?.currency_code ? ` · ${state.openShift.currency_code}` : '';
       const shiftLabel = state.openShift && state.openShift.shift_code
-        ? `Shift: ${state.openShift.shift_code}`
-        : state.openShift ? 'Shift: Open' : 'Shift: Closed';
+        ? `Shift: ${state.openShift.shift_code}${shiftCur}`
+        : state.openShift ? `Shift: Open${shiftCur}` : 'Shift: Closed';
       el.shiftPill.textContent = shiftLabel;
       el.shiftPill.classList.toggle('open', Boolean(state.openShift));
       applyPermissionUi();
     }
 
     function renderCurrencies() {
-      el.currencySelect.innerHTML = state.currencies.map(c => `<option value="${c.code}" ${c.code === state.currencyCode ? 'selected' : ''}>${c.code} (${c.symbol})</option>`).join('');
+      const locked = Boolean(state.openShift && state.openShift.currency_code);
+      const effectiveCode = locked ? String(state.openShift.currency_code).toUpperCase() : state.currencyCode;
+      el.currencySelect.innerHTML = state.currencies.map(c => `<option value="${c.code}" ${c.code === effectiveCode ? 'selected' : ''}>${c.code} (${c.symbol})</option>`).join('');
+      el.currencySelect.disabled = locked;
+      el.currencySelect.title = locked ? `Locked to active shift currency (${effectiveCode})` : 'Select display currency';
     }
 
     function openFxModal() {
@@ -446,7 +458,7 @@
     function renderProducts() {
       const pinned = state.products.filter(p => p.is_pinned && p.stock_quantity > 0);
       el.pinnedStrip.classList.toggle('hidden', !pinned.length);
-      el.pinnedStrip.innerHTML = pinned.length ? `<span class="pinned-label">Favorites:</span>` + pinned.map(p => `<button type="button" class="pin-chip" data-id="${p.id}">★ ${p.name} · ${formatConverted(p.price_usd_cents)}</button>`).join('') : '';
+      el.pinnedStrip.innerHTML = pinned.length ? `<span class="pinned-label">Favorites:</span>` + pinned.map(p => `<button type="button" class="pin-chip" data-id="${p.id}">★ ${p.name} · ${formatShiftMoney(p.price_usd_cents)}</button>`).join('') : '';
       el.pinnedStrip.querySelectorAll('.pin-chip').forEach(btn => btn.addEventListener('click', () => openModifierModal(Number(btn.dataset.id))));
 
       const q = el.searchInput.value.trim().toLowerCase();
@@ -456,7 +468,7 @@
           <button type="button" class="product-card" data-id="${p.id}" ${p.stock_quantity <= 0 ? 'disabled' : ''}>
             <div class="card-top"><span class="sku">${p.sku}</span><span class="station-tag">${p.station || 'ESPRESSO'}</span></div>
             <div class="name">${p.name}</div>
-            <div class="price">${formatConverted(p.price_usd_cents)}</div>
+            <div class="price">${formatShiftMoney(p.price_usd_cents)}</div>
             <div class="meta">${formatUsd(p.price_usd_cents)} · Stock: ${p.stock_quantity} · BOM: ${(p.recipe || []).length}</div>
           </button>
           <button type="button" class="pin-toggle ${p.is_pinned ? 'active' : ''}" data-pin="${p.id}">★</button>
@@ -484,11 +496,11 @@
         }
       }
       el.modProductName.textContent = product.name;
-      el.modProductMeta.textContent = `Base ${formatUsd(product.price_usd_cents)} · Station: ${product.station}`;
+      el.modProductMeta.textContent = `Base ${formatShiftMoney(product.price_usd_cents)} · Station: ${product.station}`;
       el.modifierGroupsContainer.innerHTML = state.modifierGroups.map(g => `
         <div class="mod-group">
           <div class="mod-group-title"><span>${g.name}</span><small>${g.selection_type === 'SINGLE' ? 'Pick 1' : 'Multi'}</small></div>
-          <div class="chip-row">${g.options.map(o => `<button type="button" class="chip ${state.selectedModIds.has(o.id) ? 'active' : ''}" data-group-id="${g.id}" data-selection="${g.selection_type}" data-opt-id="${o.id}">${o.name}${o.price_delta_usd_cents ? ` (+${formatUsd(o.price_delta_usd_cents)})` : ''}</button>`).join('')}</div>
+          <div class="chip-row">${g.options.map(o => `<button type="button" class="chip ${state.selectedModIds.has(o.id) ? 'active' : ''}" data-group-id="${g.id}" data-selection="${g.selection_type}" data-opt-id="${o.id}">${o.name}${o.price_delta_usd_cents ? ` (+${formatShiftMoney(o.price_delta_usd_cents)})` : ''}</button>`).join('')}</div>
         </div>
       `).join('');
       el.modifierGroupsContainer.querySelectorAll('.chip').forEach(chip => chip.addEventListener('click', () => {
@@ -521,10 +533,10 @@
       const hasDrink = state.cart.some(c => c.product.station !== 'BAKERY');
       const shotOpt = state.modifierGroups.flatMap(g => g.options).find(o => o.name.includes('+1 Espresso Shot'));
       const btns = [];
-      if (shotOpt && hasDrink) btns.push(`<button type="button" class="upsell-chip" id="upsellShotBtn">+1 Espresso Shot (+$0.75)</button>`);
+      if (shotOpt && hasDrink) btns.push(`<button type="button" class="upsell-chip" id="upsellShotBtn">+1 Espresso Shot (+${formatShiftMoney(75)})</button>`);
       if (hasDrink && !hasBakery) {
         const bakeryItem = state.products.find(p => p.station === 'BAKERY' && p.stock_quantity > 0);
-        if (bakeryItem) btns.push(`<button type="button" class="upsell-chip" id="upsellBakeryBtn">Pair: ${bakeryItem.name} (${formatUsd(bakeryItem.price_usd_cents)})</button>`);
+        if (bakeryItem) btns.push(`<button type="button" class="upsell-chip" id="upsellBakeryBtn">Pair: ${bakeryItem.name} (${formatShiftMoney(bakeryItem.price_usd_cents)})</button>`);
       }
       el.upsellButtons.innerHTML = btns.join('') || '<span class="muted small">No pairing prompts for current cart.</span>';
       document.getElementById('upsellShotBtn')?.addEventListener('click', () => {
@@ -544,15 +556,21 @@
       el.activeTabBadge.classList.toggle('hidden', !state.activeHeldId);
       el.cartItems.innerHTML = state.cart.length ? state.cart.map((line, idx) => `
         <div class="cart-row">
-          <div><div class="name">${line.quantity} × ${line.product.name}</div>${line.modifiers.length ? `<div class="mods">${line.modifiers.map(m => m.name).join(' · ')}</div>` : ''}<div class="meta">${formatConverted(getLineUnitCents(line) * line.quantity)}</div></div>
+          <div><div class="name">${line.quantity} × ${line.product.name}</div>${line.modifiers.length ? `<div class="mods">${line.modifiers.map(m => m.name).join(' · ')}</div>` : ''}<div class="meta">${formatShiftMoney(getLineUnitCents(line) * line.quantity)}</div></div>
           <button type="button" class="btn subtle" data-remove="${idx}">✕</button>
         </div>
       `).join('') : '<div class="empty">Cart is empty. Tap a cozy drink to start.</div>';
       el.cartItems.querySelectorAll('[data-remove]').forEach(btn => btn.addEventListener('click', () => { state.cart.splice(Number(btn.dataset.remove), 1); renderCart(); syncCustomerDisplay(); }));
       renderUpsells();
+      const cur = getShiftCurrency();
       const subtotal = getSubtotalCents(), discount = getCupDiscountCents(), tip = getTipCents(), total = getTotalCents();
-      el.subtotalUsd.textContent = formatUsd(subtotal); el.discountUsd.textContent = `-${formatUsd(discount)}`;
-      el.tipUsd.textContent = formatUsd(tip); el.totalUsd.textContent = formatUsd(total); el.convertedTotal.textContent = formatConverted(total);
+      el.subtotalUsd.previousElementSibling.textContent = `Subtotal (${cur.code})`;
+      el.totalUsd.previousElementSibling.textContent = `Total (${cur.code})`;
+      el.subtotalUsd.textContent = formatShiftMoney(subtotal);
+      el.discountUsd.textContent = `-${formatShiftMoney(discount)}`;
+      el.tipUsd.textContent = formatShiftMoney(tip);
+      el.totalUsd.textContent = formatShiftMoney(total);
+      el.convertedTotal.textContent = formatConverted(total);
     }
 
     function resetOrderState() {
@@ -565,7 +583,7 @@
 
     function renderTenderRows() {
       const due = getTotalCents(), paid = state.tenders.reduce((s, t) => s + Number(t.amount_usd_cents || 0), 0);
-      el.payDueLabel.textContent = `Total Due: ${formatUsd(due)} (${formatConverted(due)}) · Paid: ${formatUsd(paid)} · Change: ${formatUsd(Math.max(0, paid - due))}`;
+      el.payDueLabel.textContent = `Total Due: ${formatShiftMoney(due)} · Paid: ${formatShiftMoney(paid)} · Change: ${formatShiftMoney(Math.max(0, paid - due))}`;
       el.paymentRows.innerHTML = state.tenders.map((t, idx) => `
         <div class="tender-row">
           <select data-idx="${idx}" class="tender-method">${['CASH', 'CARD', 'QR_PAY', 'BANK_TRANSFER', 'GIFT_CARD'].map(m => `<option value="${m}" ${t.method === m ? 'selected' : ''}>${m}</option>`).join('')}</select>
@@ -617,10 +635,10 @@
           </div>
           <div class="shift-metrics">
             <div><span>Orders</span><strong>${t.total_orders || 0}</strong></div>
-            <div><span>Net Sales</span><strong>${formatUsd(t.net_sales_usd_cents)}</strong></div>
-            <div><span>Tips</span><strong>${formatUsd(t.tip_usd_cents)}</strong></div>
-            <div><span>Discounts</span><strong>-${formatUsd(t.discount_usd_cents)}</strong></div>
-            <div><span>Voids</span><strong>${formatUsd(t.voided_usd_cents)}</strong></div>
+            <div><span>Net Sales</span><strong>${formatShiftMoney(t.net_sales_usd_cents)}</strong></div>
+            <div><span>Tips</span><strong>${formatShiftMoney(t.tip_usd_cents)}</strong></div>
+            <div><span>Discounts</span><strong>-${formatShiftMoney(t.discount_usd_cents)}</strong></div>
+            <div><span>Voids</span><strong>${formatShiftMoney(t.voided_usd_cents)}</strong></div>
           </div>
           <div class="row-actions">
             <button type="button" class="btn primary" id="exportSalesCsvBtn">Export Sales CSV</button>
@@ -630,11 +648,11 @@
         </div>
         <div class="card">
           <h4>Payment Methods</h4>
-          <div class="held-list">${(data.paymentsBreakdown || []).map(p => `<div class="held-card"><strong>${p.method}</strong><span>${p.tx_count} tx · ${formatUsd(p.amount_usd_cents)}</span></div>`).join('') || '<div class="empty">No payments today.</div>'}</div>
+          <div class="held-list">${(data.paymentsBreakdown || []).map(p => `<div class="held-card"><strong>${p.method}</strong><span>${p.tx_count} tx · ${formatShiftMoney(p.amount_usd_cents)}</span></div>`).join('') || '<div class="empty">No payments today.</div>'}</div>
         </div>
         <div class="card">
           <h4>Top Selling Items</h4>
-          <div class="held-list">${(data.topItems || []).map(i => `<div class="held-card"><div><strong>${i.name}</strong> <span class="muted small">${i.sku}</span></div><span>${i.qty_sold} sold · ${formatUsd(i.gross_usd_cents)}</span></div>`).join('') || '<div class="empty">No completed items today.</div>'}</div>
+          <div class="held-list">${(data.topItems || []).map(i => `<div class="held-card"><div><strong>${i.name}</strong> <span class="muted small">${i.sku}</span></div><span>${i.qty_sold} sold · ${formatShiftMoney(i.gross_usd_cents)}</span></div>`).join('') || '<div class="empty">No completed items today.</div>'}</div>
         </div>
         <div class="card">
           <h4>Recent Audit Trail</h4>
@@ -886,7 +904,8 @@
       if (!state.token) return applyLoginGate(false);
       if (!hasPerm('register')) return setStatus('Missing permission: register.', true);
       if (!state.cart.length) return setStatus('Cart is empty.', true);
-      const res = await fetch('/api/orders/held', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ id: kind === 'TAB' ? state.activeHeldId : null, label: el.holdLabelInput.value.trim() || state.activeHeldLabel, kind, order_type: state.orderType, table_label: state.tableLabel, currency_code: state.currencyCode, reusable_cup: state.reusableCup, items: state.cart.map(l => ({ product_id: l.product.id, quantity: l.quantity, modifier_option_ids: l.modifiers.map(m => m.id) })) }) });
+      const effectiveCur = getShiftCurrency().code;
+      const res = await fetch('/api/orders/held', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ id: kind === 'TAB' ? state.activeHeldId : null, label: el.holdLabelInput.value.trim() || state.activeHeldLabel, kind, order_type: state.orderType, table_label: state.tableLabel, currency_code: effectiveCur, reusable_cup: state.reusableCup, items: state.cart.map(l => ({ product_id: l.product.id, quantity: l.quantity, modifier_option_ids: l.modifiers.map(m => m.id) })) }) });
       const data = await res.json();
       if (!res.ok) return setStatus(data.error || 'Could not save order.', true);
       setStatus(`${kind === 'TAB' ? 'Tab saved' : 'Order held'}: ${data.order.label}`); resetOrderState();
@@ -897,7 +916,7 @@
       if (!hasPerm('register')) return setStatus('Missing permission: register.', true);
       const orders = (await (await fetch('/api/orders/held', { headers: { Authorization: `Bearer ${state.token}` } })).json()).orders || [];
       const allOpts = state.modifierGroups.flatMap(g => g.options);
-      el.heldList.innerHTML = orders.length ? orders.map(o => `<div class="held-card"><div><strong>${o.label}</strong> <span class="station-tag">${o.kind}</span><div class="muted small">${o.order_type}${o.table_label ? ` · ${o.table_label}` : ''}</div></div><div class="row-actions"><button type="button" class="btn primary" data-resume="${o.id}">Resume</button><button type="button" class="btn subtle" data-delete="${o.id}">Delete</button></div></div>`).join('') : '<div class="empty">No held orders or open tabs.</div>';
+      el.heldList.innerHTML = orders.length ? orders.map(o => `<div class="held-card"><div><strong>${o.label}</strong> <span class="station-tag">${o.kind}</span><div class="muted small">${o.order_type}${o.table_label ? ` · ${o.table_label}` : ''} · ${o.currency_code || 'USD'}</div></div><div class="row-actions"><button type="button" class="btn primary" data-resume="${o.id}">Resume</button><button type="button" class="btn subtle" data-delete="${o.id}">Delete</button></div></div>`).join('') : '<div class="empty">No held orders or open tabs.</div>';
       el.heldList.querySelectorAll('[data-resume]').forEach(btn => btn.addEventListener('click', () => {
         const order = orders.find(x => x.id === Number(btn.dataset.resume));
         if (!order) return;
@@ -958,7 +977,7 @@
             <strong>${r.receipt_number}</strong>
             <span class="status-badge ${r.status.toLowerCase()}">${r.status}</span>
             <span class="status-badge ${r.payment_status === 'PAID' ? 'completed' : 'voided'}">${r.payment_status || 'PAID'}</span>
-            <div class="muted small">${formatUsd(r.total_usd_cents)} · Tip ${formatUsd(r.tip_usd_cents || 0)} · ${r.created_at}</div>
+            <div class="muted small">${r.currency_code || 'USD'} · ${formatUsd(r.total_usd_cents)} · Tip ${formatUsd(r.tip_usd_cents || 0)} · ${r.created_at}</div>
           </div>
           <div class="row-actions">
             ${r.payment_status === 'PENDING_VERIFICATION' && r.status === 'COMPLETED' ? `<button type="button" class="btn warm" data-verify="${r.id}">Verify</button>` : ''}
@@ -1003,12 +1022,27 @@
       const data = await res.json();
       if (!res.ok) return setStatus(data.error || 'Could not load shifts.', true);
       const current = data.current, history = data.shifts || [];
+      const curOptions = state.currencies.map(c => `<option value="${c.code}" ${c.code === state.currencyCode ? 'selected' : ''}>${c.code} (${c.symbol})</option>`).join('');
       let html = !current
-        ? `<form id="openShiftForm" class="card"><h3>Open New Shift</h3><div class="grid-2"><input name="opening_float_usd_cents" type="number" min="0" value="10000" required /><button type="submit" class="btn primary">Open Shift</button></div></form>`
-        : `<div class="card"><h3>Active Shift: ${current.shift_code}</h3><div class="shift-metrics"><div><span>Float</span><strong>${formatUsd(current.opening_float_usd_cents)}</strong></div><div><span>Cash</span><strong>${formatUsd(current.cash_paid_usd_cents)}</strong></div><div><span>Tips</span><strong>${formatUsd(current.tips_usd_cents)}</strong></div><div><span>Drops/Outs</span><strong>-${formatUsd((current.cash_drops_usd_cents || 0) + (current.paid_outs_usd_cents || 0))}</strong></div><div><span>Voids</span><strong>${current.voided_count}</strong></div></div><form id="cashEventForm" class="grid-2"><select name="event_type" ${canCashDrawer ? '' : 'disabled'}><option value="DROP">Cash Drop</option><option value="PAID_OUT">Paid-Out</option></select><input name="amount_usd_cents" type="number" min="1" ${canCashDrawer ? '' : 'disabled'} required /><input name="reason" placeholder="Reason" ${canCashDrawer ? '' : 'disabled'} /><button type="submit" class="btn warm" ${canCashDrawer ? '' : 'disabled'}>Record</button></form><form id="closeShiftForm" class="card"><h4>Blind Close Shift</h4><div class="grid-2"><input name="counted_cash_usd_cents" type="number" min="0" required /><input name="manager_pin" type="password" placeholder="PIN (1234)" required /><input name="variance_note" placeholder="Variance note" /><button type="submit" class="btn danger">Close Shift</button></div></form></div>`;
-      html += `<div class="held-list"><h4>Recent Shifts</h4>${history.map(s => `<div class="held-card"><div><strong>${s.shift_code}</strong> <span class="status-badge ${s.status === 'OPEN' ? 'completed' : 'voided'}">${s.status}</span><div class="muted small">Sales ${formatUsd(s.completed_sales_usd_cents)} · Tips ${formatUsd(s.tips_usd_cents || 0)}</div></div></div>`).join('')}</div>`;
+        ? `<form id="openShiftForm" class="card"><h3>Open New Shift</h3><div class="grid-2"><label class="field"><span>Opening Float (USD cents)</span><input name="opening_float_usd_cents" type="number" min="0" value="10000" required /></label><label class="field"><span>Shift Currency</span><select name="currency_code">${curOptions}</select></label><button type="submit" class="btn primary">Open Shift</button></div></form>`
+        : `<div class="card"><h3>Active Shift: ${current.shift_code} (${current.currency_code || 'USD'})</h3><div class="shift-metrics"><div><span>Float</span><strong>${formatShiftMoney(current.opening_float_usd_cents)}</strong></div><div><span>Cash</span><strong>${formatShiftMoney(current.cash_paid_usd_cents)}</strong></div><div><span>Tips</span><strong>${formatShiftMoney(current.tips_usd_cents)}</strong></div><div><span>Drops/Outs</span><strong>-${formatShiftMoney((current.cash_drops_usd_cents || 0) + (current.paid_outs_usd_cents || 0))}</strong></div><div><span>Voids</span><strong>${current.voided_count}</strong></div></div><form id="cashEventForm" class="grid-2"><select name="event_type" ${canCashDrawer ? '' : 'disabled'}><option value="DROP">Cash Drop</option><option value="PAID_OUT">Paid-Out</option></select><input name="amount_usd_cents" type="number" min="1" ${canCashDrawer ? '' : 'disabled'} required /><input name="reason" placeholder="Reason" ${canCashDrawer ? '' : 'disabled'} /><button type="submit" class="btn warm" ${canCashDrawer ? '' : 'disabled'}>Record</button></form><form id="closeShiftForm" class="card"><h4>Blind Close Shift</h4><div class="grid-2"><input name="counted_cash_usd_cents" type="number" min="0" required /><input name="manager_pin" type="password" placeholder="PIN (1234)" required /><input name="variance_note" placeholder="Variance note" /><button type="submit" class="btn danger">Close Shift</button></div></form></div>`;
+      html += `<div class="held-list"><h4>Recent Shifts</h4>${history.map(s => `<div class="held-card"><div><strong>${s.shift_code}</strong> <span class="station-tag">${s.currency_code || 'USD'}</span> <span class="status-badge ${s.status === 'OPEN' ? 'completed' : 'voided'}">${s.status}</span><div class="muted small">Sales ${formatUsd(s.completed_sales_usd_cents)} · Tips ${formatUsd(s.tips_usd_cents || 0)}</div></div></div>`).join('')}</div>`;
       el.shiftPanelContent.innerHTML = html;
-      document.getElementById('openShiftForm')?.addEventListener('submit', async (e) => { e.preventDefault(); const fd = new FormData(e.target); const r = await fetch('/api/shifts/open', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ opening_float_usd_cents: Number(fd.get('opening_float_usd_cents')) }) }); if (!r.ok) return setStatus((await r.json()).error, true); await loadAllData(); await openShiftsModal(); });
+      document.getElementById('openShiftForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const curCode = String(fd.get('currency_code') || 'USD').toUpperCase();
+        const r = await fetch('/api/shifts/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+          body: JSON.stringify({ opening_float_usd_cents: Number(fd.get('opening_float_usd_cents')), currency_code: curCode })
+        });
+        if (!r.ok) return setStatus((await r.json()).error, true);
+        state.currencyCode = curCode;
+        localStorage.setItem('pos_currency', curCode);
+        await loadAllData();
+        await openShiftsModal();
+      });
       document.getElementById('cashEventForm')?.addEventListener('submit', async (e) => { e.preventDefault(); const fd = new FormData(e.target); const r = await fetch('/api/shifts/cash-event', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ event_type: fd.get('event_type'), amount_usd_cents: Number(fd.get('amount_usd_cents')), reason: fd.get('reason') }) }); if (!r.ok) return setStatus((await r.json()).error, true); await loadAllData(); await openShiftsModal(); });
       document.getElementById('closeShiftForm')?.addEventListener('submit', async (e) => { e.preventDefault(); const fd = new FormData(e.target); const r = await fetch('/api/shifts/close', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ counted_cash_usd_cents: Number(fd.get('counted_cash_usd_cents')), manager_pin: fd.get('manager_pin'), variance_note: fd.get('variance_note') }) }); const d = await r.json(); if (!r.ok) return setStatus(d.error, true); await loadAllData(); await openShiftsModal(); setStatus(`Closed ${d.shift.shift_code}.`); });
       el.shiftsModal.classList.remove('hidden');
@@ -1025,7 +1059,12 @@
       el.lowStockPill.textContent = `Low Stock: ${low}`;
       el.lowStockPill.classList.toggle('hidden', low === 0);
       state.currencies = fxData.currencies || [];
-      if (!state.currencies.some(c => c.code === state.currencyCode) && state.currencies[0]) state.currencyCode = state.currencies[0].code;
+      if (state.openShift?.currency_code && state.currencies.some(c => c.code === state.openShift.currency_code)) {
+        state.currencyCode = String(state.openShift.currency_code).toUpperCase();
+        localStorage.setItem('pos_currency', state.currencyCode);
+      } else if (!state.currencies.some(c => c.code === state.currencyCode) && state.currencies[0]) {
+        state.currencyCode = state.currencies[0].code;
+      }
       state.products = prodData.products || []; state.modifierGroups = modData.groups || []; state.upsells = modData.upsells || [];
       renderSessionAndShift(); renderCurrencies(); renderProducts(); renderCart(); syncCustomerDisplay(); applyLoginGate(false);
     }
@@ -1044,12 +1083,13 @@
       renderTenderRows();
     });
     el.confirmSaleBtn.addEventListener('click', async () => {
-      const res = await fetch('/api/sales', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ currency_code: state.currencyCode, order_type: state.orderType, table_label: state.tableLabel, reusable_cup: state.reusableCup, tip_usd_cents: getTipCents(), payments: state.tenders, held_order_id: state.activeHeldId, items: state.cart.map(l => ({ product_id: l.product.id, quantity: l.quantity, modifier_option_ids: l.modifiers.map(m => m.id) })) }) });
+      const effectiveCur = getShiftCurrency().code;
+      const res = await fetch('/api/sales', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ currency_code: effectiveCur, order_type: state.orderType, table_label: state.tableLabel, reusable_cup: state.reusableCup, tip_usd_cents: getTipCents(), payments: state.tenders, held_order_id: state.activeHeldId, items: state.cart.map(l => ({ product_id: l.product.id, quantity: l.quantity, modifier_option_ids: l.modifiers.map(m => m.id) })) }) });
       const data = await res.json();
       if (!res.ok) return setStatus(data.error || 'Checkout failed.', true);
       el.paymentModal.classList.add('hidden');
       const receipt = data.sale; resetOrderState(); await loadAllData(); syncCustomerDisplay(receipt);
-      setStatus(`Receipt ${receipt.receipt_number} (${receipt.payment_status}) · ${formatUsd(receipt.total_usd_cents)}`);
+      setStatus(`Receipt ${receipt.receipt_number} (${receipt.currency_code} · ${receipt.payment_status}) · ${formatShiftMoney(receipt.total_usd_cents)}`);
     });
 
     document.querySelectorAll('.tip-chip').forEach(btn => btn.addEventListener('click', () => { state.customTipCents = null; el.customTipCents.value = ''; state.tipPct = Number(btn.dataset.tipPct); document.querySelectorAll('.tip-chip').forEach(c => c.classList.toggle('active', c === btn)); renderCart(); syncCustomerDisplay(); }));
@@ -1093,7 +1133,13 @@
     });
     el.closeModBtn.addEventListener('click', closeModifierModal); el.cancelModBtn.addEventListener('click', closeModifierModal);
     el.confirmModBtn.addEventListener('click', () => { if (state.activeProduct) { addConfiguredItemToCart(state.activeProduct, [...state.selectedModIds]); closeModifierModal(); } });
-    el.currencySelect.addEventListener('change', () => { state.currencyCode = el.currencySelect.value; localStorage.setItem('pos_currency', state.currencyCode); renderProducts(); renderCart(); syncCustomerDisplay(); });
+    el.currencySelect.addEventListener('change', () => {
+      if (state.openShift?.currency_code) {
+        renderCurrencies();
+        return setStatus(`Currency is locked to active shift (${state.openShift.currency_code}).`, true);
+      }
+      state.currencyCode = el.currencySelect.value; localStorage.setItem('pos_currency', state.currencyCode); renderProducts(); renderCart(); syncCustomerDisplay();
+    });
     el.searchInput.addEventListener('input', renderProducts); el.clearCartBtn.addEventListener('click', resetOrderState);
     el.cancelLoginBtn.addEventListener('click', () => { if (state.token) el.loginModal.classList.add('hidden'); });
     el.loginForm.addEventListener('submit', async (e) => {
