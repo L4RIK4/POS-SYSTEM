@@ -332,6 +332,7 @@ db.exec(`
     id_number TEXT NOT NULL DEFAULT '',
     role TEXT NOT NULL,
     approval_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (approval_status IN ('PENDING', 'APPROVED', 'REJECTED')),
+    must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
     password_hash TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now', '+7 hours'))
   );
@@ -421,6 +422,7 @@ ensureColumn('users', 'contact_number', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('users', 'address', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('users', 'id_number', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('users', 'approval_status', "TEXT NOT NULL DEFAULT 'APPROVED'");
+ensureColumn('users', 'must_change_password', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('categories', 'default_station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
 ensureColumn('products', 'station', "TEXT NOT NULL DEFAULT 'ESPRESSO'");
 ensureColumn('products', 'is_pinned', 'INTEGER NOT NULL DEFAULT 0');
@@ -578,8 +580,8 @@ if (!existingUpsells || existingUpsells.count === 0) {
 const existingUsers = db.prepare('SELECT COUNT(*) AS count FROM users').get();
 if (!existingUsers || existingUsers.count === 0) {
   db.prepare(`
-    INSERT INTO users (username, full_name, role, approval_status, password_hash)
-    VALUES (?, ?, 'OWNER', 'APPROVED', ?)
+    INSERT INTO users (username, full_name, role, approval_status, must_change_password, password_hash)
+    VALUES (?, ?, 'OWNER', 'APPROVED', 0, ?)
   `).run('owner', 'Shop Owner', hashPassword('admin123'));
 }
 
@@ -591,7 +593,7 @@ function getSessionUser(req) {
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!token) return null;
   return db.prepare(`
-    SELECT u.id, u.username, u.full_name, u.role, u.approval_status
+    SELECT u.id, u.username, u.full_name, u.role, u.approval_status, u.must_change_password
     FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?
   `).get(token);
 }
@@ -692,15 +694,16 @@ app.post('/api/auth/login', (req, res) => {
       username: user.username,
       full_name: user.full_name,
       role: user.role,
+      must_change_password: Boolean(user.must_change_password),
       permissions: getUserPermissions(user.role)
     }
   });
 });
 
-// Phase 4: Staff Users, Roles & Settings
+// Phase 4: Staff Users, Roles, Admin Password Reset & Settings
 app.get('/api/users', requireAuth, requirePermission('users_roles'), (req, res) => {
   const users = db.prepare(`
-    SELECT id, username, full_name, email, contact_number, role, approval_status, created_at
+    SELECT id, username, full_name, email, contact_number, role, approval_status, must_change_password, created_at
     FROM users ORDER BY id ASC
   `).all();
   res.json({ users, roles: STAFF_ROLES });
@@ -716,12 +719,12 @@ app.post('/api/users', requireAuth, requirePermission('users_roles'), requireMan
     return res.status(400).json({ error: 'username, full_name, and password (min 4 chars) are required.' });
   }
   const info = db.prepare(`
-    INSERT INTO users (username, full_name, email, contact_number, role, approval_status, password_hash)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO users (username, full_name, email, contact_number, role, approval_status, must_change_password, password_hash)
+    VALUES (?, ?, ?, ?, ?, ?, 0, ?)
   `).run(cleanUser, cleanName, String(email || '').trim(), String(contact_number || '').trim(), cleanRole, cleanStatus, hashPassword(String(password)));
   const id = Number(info.lastInsertRowid);
   writeAudit(req.user.id, 'USER_CREATE', 'user', id, `${cleanUser} (${cleanRole}, ${cleanStatus})`);
-  res.status(201).json({ user: db.prepare('SELECT id, username, full_name, role, approval_status FROM users WHERE id = ?').get(id) });
+  res.status(201).json({ user: db.prepare('SELECT id, username, full_name, role, approval_status, must_change_password FROM users WHERE id = ?').get(id) });
 });
 
 app.patch('/api/users/:id', requireAuth, requirePermission('users_roles'), requireManagerPin, (req, res) => {
@@ -731,13 +734,57 @@ app.patch('/api/users/:id', requireAuth, requirePermission('users_roles'), requi
   const nextRole = req.body?.role && STAFF_ROLES.includes(String(req.body.role).toUpperCase()) ? String(req.body.role).toUpperCase() : existing.role;
   const nextStatus = req.body?.approval_status && ['PENDING', 'APPROVED', 'REJECTED'].includes(String(req.body.approval_status).toUpperCase())
     ? String(req.body.approval_status).toUpperCase() : existing.approval_status;
-  if (req.body?.password && String(req.body.password).length >= 4) {
-    db.prepare('UPDATE users SET role = ?, approval_status = ?, password_hash = ? WHERE id = ?').run(nextRole, nextStatus, hashPassword(String(req.body.password)), id);
-  } else {
-    db.prepare('UPDATE users SET role = ?, approval_status = ? WHERE id = ?').run(nextRole, nextStatus, id);
-  }
+  db.prepare('UPDATE users SET role = ?, approval_status = ? WHERE id = ?').run(nextRole, nextStatus, id);
   writeAudit(req.user.id, 'USER_UPDATE', 'user', id, `role=${nextRole} status=${nextStatus}`);
-  res.json({ user: db.prepare('SELECT id, username, full_name, role, approval_status FROM users WHERE id = ?').get(id) });
+  res.json({ user: db.prepare('SELECT id, username, full_name, role, approval_status, must_change_password FROM users WHERE id = ?').get(id) });
+});
+
+// Admin-only password reset for OTHER users (no self-service endpoint)
+app.post('/api/users/:id/reset-password', requireAuth, requirePermission('users_roles'), requireManagerPin, (req, res) => {
+  const targetId = Number(req.params.id);
+  const actorId = Number(req.user.id);
+  const actorRole = String(req.user.role || '').toUpperCase();
+  const newPassword = String(req.body?.new_password || '');
+  const forceChange = req.body?.must_change_password ? 1 : 0;
+
+  if (targetId === actorId) {
+    return res.status(403).json({ error: 'Users cannot change their own password; only an admin can reset another user’s password.' });
+  }
+  if (newPassword.length < 4) {
+    return res.status(400).json({ error: 'New password must be at least 4 characters.' });
+  }
+
+  const target = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(targetId);
+  if (!target) return res.status(404).json({ error: 'User not found.' });
+
+  if (String(target.role).toUpperCase() === 'OWNER' && actorRole !== 'OWNER') {
+    return res.status(403).json({ error: 'Only an OWNER can reset an OWNER password.' });
+  }
+
+  runInTransaction(() => {
+    db.prepare('UPDATE users SET password_hash = ?, must_change_password = ? WHERE id = ?')
+      .run(hashPassword(newPassword), forceChange, targetId);
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+    writeAudit(actorId, 'USER_PASSWORD_RESET', 'user', targetId, `admin reset ${target.username} (sessions revoked)`);
+  });
+
+  res.json({ ok: true, username: target.username, must_change_password: Boolean(forceChange) });
+});
+
+// Admin-only session revocation
+app.post('/api/users/:id/revoke-sessions', requireAuth, requirePermission('users_roles'), requireManagerPin, (req, res) => {
+  const targetId = Number(req.params.id);
+  const actorRole = String(req.user.role || '').toUpperCase();
+  const target = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(targetId);
+  if (!target) return res.status(404).json({ error: 'User not found.' });
+
+  if (String(target.role).toUpperCase() === 'OWNER' && actorRole !== 'OWNER') {
+    return res.status(403).json({ error: 'Only an OWNER can revoke an OWNER’s sessions.' });
+  }
+
+  const info = db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+  writeAudit(req.user.id, 'USER_SESSIONS_REVOKED', 'user', targetId, `${target.username} (${info.changes} sessions)`);
+  res.json({ ok: true, revoked: Number(info.changes || 0) });
 });
 
 app.get('/api/settings', requireAuth, requirePermission('business_settings'), (req, res) => {

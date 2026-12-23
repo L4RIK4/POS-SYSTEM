@@ -152,7 +152,7 @@
   <!-- Phase 4 Users & Roles Modal -->
   <div id="usersModal" class="modal hidden">
     <div class="modal-card modal-wide">
-      <div class="modal-head"><h3>Staff Users & Role Approvals</h3><button type="button" id="closeUsersBtn" class="btn subtle">✕</button></div>
+      <div class="modal-head"><h3>Staff Users, Role Approvals & Admin Password Reset</h3><button type="button" id="closeUsersBtn" class="btn subtle">✕</button></div>
       <div id="usersContent" class="mod-groups"></div>
     </div>
   </div>
@@ -648,6 +648,8 @@
       const data = await res.json();
       if (!res.ok) return setStatus(data.error || 'Owner/Manager access required.', true);
       const users = data.users || [], roles = data.roles || ['OWNER', 'MANAGER', 'CASHIER', 'BARISTA'];
+      const actorId = Number(state.user?.id || 0);
+      const actorRole = String(state.user?.role || '').toUpperCase();
 
       el.usersContent.innerHTML = `
         <form id="createUserForm" class="card">
@@ -662,15 +664,28 @@
           </div>
           <button type="submit" class="btn primary">Create Staff User</button>
         </form>
-        <div class="held-list">${users.map(u => `
-          <div class="held-card">
-            <div><strong>${u.full_name}</strong> <span class="muted small">@${u.username}</span> <span class="status-badge ${u.approval_status === 'APPROVED' ? 'completed' : 'voided'}">${u.approval_status}</span></div>
-            <div class="row-actions">
-              <select class="user-role-sel" data-id="${u.id}">${roles.map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select>
-              <button type="button" class="btn warm" data-approve="${u.id}">Approve</button>
+        <div class="held-list">${users.map(u => {
+          const isSelf = Number(u.id) === actorId;
+          const isProtectedOwner = String(u.role).toUpperCase() === 'OWNER' && actorRole !== 'OWNER';
+          const canResetPw = !isSelf && !isProtectedOwner;
+          const canRevoke = !isProtectedOwner;
+          return `
+            <div class="held-card">
+              <div>
+                <strong>${u.full_name}</strong>
+                <span class="muted small">@${u.username}</span>
+                <span class="status-badge ${u.approval_status === 'APPROVED' ? 'completed' : 'voided'}">${u.approval_status}</span>
+                ${u.must_change_password ? '<span class="status-badge voided">RESET PENDING</span>' : ''}
+              </div>
+              <div class="row-actions">
+                <select class="user-role-sel" data-id="${u.id}">${roles.map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${r}</option>`).join('')}</select>
+                <button type="button" class="btn warm" data-approve="${u.id}">Approve</button>
+                <button type="button" class="btn subtle" data-reset-pw="${u.id}" data-user="${u.username}" ${canResetPw ? '' : 'disabled title="Only an admin can reset another user’s password"'}>Reset PW</button>
+                <button type="button" class="btn danger" data-revoke="${u.id}" data-user="${u.username}" ${canRevoke ? '' : 'disabled title="Protected OWNER account"'}>Revoke</button>
+              </div>
             </div>
-          </div>
-        `).join('')}</div>
+          `;
+        }).join('')}</div>
       `;
 
       document.getElementById('createUserForm')?.addEventListener('submit', async (e) => {
@@ -688,6 +703,40 @@
         const d = await r.json(); if (!r.ok) return setStatus(d.error, true);
         setStatus(`Approved ${d.user.username}.`); await openUsersModal();
       }));
+
+      el.usersContent.querySelectorAll('[data-reset-pw]').forEach(btn => btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.resetPw);
+        const username = btn.dataset.user;
+        const newPassword = prompt(`New password for @${username} (min 4 chars):`);
+        if (!newPassword) return;
+        const pin = prompt('Manager PIN:', '1234');
+        if (!pin) return;
+        const r = await fetch(`/api/users/${id}/reset-password`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+          body: JSON.stringify({ new_password: newPassword, must_change_password: true, manager_pin: pin })
+        });
+        const d = await r.json();
+        if (!r.ok) return setStatus(d.error || 'Password reset failed.', true);
+        setStatus(`Reset password for @${username} and revoked active sessions.`);
+        await openUsersModal();
+      }));
+
+      el.usersContent.querySelectorAll('[data-revoke]').forEach(btn => btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.revoke);
+        const username = btn.dataset.user;
+        const pin = prompt('Manager PIN:', '1234');
+        if (!pin) return;
+        const r = await fetch(`/api/users/${id}/revoke-sessions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+          body: JSON.stringify({ manager_pin: pin })
+        });
+        const d = await r.json();
+        if (!r.ok) return setStatus(d.error || 'Session revoke failed.', true);
+        setStatus(`Revoked ${d.revoked} session(s) for @${username}.`);
+      }));
+
       el.usersModal.classList.remove('hidden');
     }
 
