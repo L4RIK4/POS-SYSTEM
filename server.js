@@ -682,7 +682,7 @@ app.get('/api/health', (req, res) => {
 
 app.post('/api/auth/login', (req, res) => {
   const { username, password } = req.body || {};
-  const user = db.prepare('SELECT * FROM users WHERE username = ?').get(String(username || '').trim());
+  const user = db.prepare('SELECT * FROM users WHERE lower(username) = lower(?)').get(String(username || '').trim());
   if (!user || !verifyPassword(String(password || ''), user.password_hash)) return res.status(401).json({ error: 'Invalid username or password.' });
   if (user.approval_status !== 'APPROVED') return res.status(403).json({ error: `Account status is ${user.approval_status}.` });
   const token = crypto.randomBytes(32).toString('hex');
@@ -715,9 +715,19 @@ app.post('/api/users', requireAuth, requirePermission('users_roles'), requireMan
   const cleanName = String(full_name || '').trim();
   const cleanRole = STAFF_ROLES.includes(String(role).toUpperCase()) ? String(role).toUpperCase() : 'CASHIER';
   const cleanStatus = ['PENDING', 'APPROVED', 'REJECTED'].includes(String(approval_status).toUpperCase()) ? String(approval_status).toUpperCase() : 'APPROVED';
+
   if (!cleanUser || !cleanName || String(password || '').length < 4) {
     return res.status(400).json({ error: 'username, full_name, and password (min 4 chars) are required.' });
   }
+  if (cleanRole === 'OWNER' && String(req.user.role || '').toUpperCase() !== 'OWNER') {
+    return res.status(403).json({ error: 'Only an OWNER can create an OWNER account.' });
+  }
+
+  const dup = db.prepare('SELECT id FROM users WHERE lower(username) = ?').get(cleanUser);
+  if (dup) {
+    return res.status(409).json({ error: `Username @${cleanUser} already exists. Use a different username or reset that user's password.` });
+  }
+
   const info = db.prepare(`
     INSERT INTO users (username, full_name, email, contact_number, role, approval_status, must_change_password, password_hash)
     VALUES (?, ?, ?, ?, ?, ?, 0, ?)
@@ -729,13 +739,27 @@ app.post('/api/users', requireAuth, requirePermission('users_roles'), requireMan
 
 app.patch('/api/users/:id', requireAuth, requirePermission('users_roles'), requireManagerPin, (req, res) => {
   const id = Number(req.params.id);
+  const actorRole = String(req.user.role || '').toUpperCase();
   const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
   if (!existing) return res.status(404).json({ error: 'User not found.' });
-  const nextRole = req.body?.role && STAFF_ROLES.includes(String(req.body.role).toUpperCase()) ? String(req.body.role).toUpperCase() : existing.role;
+
+  const requestedRole = req.body?.role && STAFF_ROLES.includes(String(req.body.role).toUpperCase())
+    ? String(req.body.role).toUpperCase()
+    : existing.role;
+  if ((String(existing.role).toUpperCase() === 'OWNER' || requestedRole === 'OWNER') && actorRole !== 'OWNER') {
+    return res.status(403).json({ error: 'Only an OWNER can modify OWNER accounts.' });
+  }
+
   const nextStatus = req.body?.approval_status && ['PENDING', 'APPROVED', 'REJECTED'].includes(String(req.body.approval_status).toUpperCase())
-    ? String(req.body.approval_status).toUpperCase() : existing.approval_status;
-  db.prepare('UPDATE users SET role = ?, approval_status = ? WHERE id = ?').run(nextRole, nextStatus, id);
-  writeAudit(req.user.id, 'USER_UPDATE', 'user', id, `role=${nextRole} status=${nextStatus}`);
+    ? String(req.body.approval_status).toUpperCase()
+    : existing.approval_status;
+  const nextMustChange = req.body?.clear_must_change_password
+    ? 0
+    : (req.body?.must_change_password !== undefined ? (req.body.must_change_password ? 1 : 0) : existing.must_change_password);
+
+  db.prepare('UPDATE users SET role = ?, approval_status = ?, must_change_password = ? WHERE id = ?')
+    .run(requestedRole, nextStatus, nextMustChange, id);
+  writeAudit(req.user.id, 'USER_UPDATE', 'user', id, `role=${requestedRole} status=${nextStatus} mustChange=${nextMustChange}`);
   res.json({ user: db.prepare('SELECT id, username, full_name, role, approval_status, must_change_password FROM users WHERE id = ?').get(id) });
 });
 
@@ -1441,6 +1465,9 @@ app.patch('/api/kds/tickets/:id/status', requireAuth, requirePermission('kds'), 
 
 app.use((err, req, res, next) => {
   console.error(err);
+  if (err && err.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+    return res.status(409).json({ error: 'Duplicate record already exists.' });
+  }
   res.status(400).json({ error: err.message || 'Request failed.' });
 });
 
