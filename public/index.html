@@ -27,6 +27,7 @@
         <div class="dropdown" id="menu-staff">
           <button type="button" data-action="open-shifts">Shifts & Cash Counts</button>
           <button type="button" data-action="open-users">Users & Roles</button>
+          <button type="button" data-action="open-change-password">Change My Password</button>
           <button type="button" data-action="open-login">Sign In / Switch User</button>
           <button type="button" data-action="logout">Sign Out</button>
         </div>
@@ -72,7 +73,7 @@
             <option value="NONE">Station: None</option>
           </select>
           <label class="inline-check"><input type="checkbox" name="is_pinned" /> <span>Pin to Favorites</span></label>
-          <input name="manager_pin" type="password" placeholder="Manager PIN (default 1234)" required />
+          <input name="manager_pin" type="password" placeholder="Manager PIN" required />
         </div>
         <button type="submit" class="btn primary">Save Menu Item</button>
       </form>
@@ -130,14 +131,15 @@
       <div class="modal-head">
         <div>
           <h3>FX Rates & Cash Rounding</h3>
-          <div class="muted small">Rate is currency units per $1.00 USD (e.g. KHR = 4100, PHP = 5800, USD = 100).</div>
+          <div class="muted small">Rate is currency units per $1.00 USD × 100 (e.g. KHR = 410000, PHP = 5800, USD = 100).</div>
         </div>
         <button type="button" id="closeFxBtn" class="btn subtle">✕</button>
       </div>
+      <div id="fxFeedback" class="status-msg modal-feedback hidden" role="status"></div>
       <div id="fxList" class="mod-groups"></div>
       <div class="field">
         <span>Manager PIN</span>
-        <input id="fxManagerPin" type="password" placeholder="1234" />
+        <input id="fxManagerPin" type="password" placeholder="Enter Manager PIN" />
       </div>
     </div>
   </div>
@@ -163,11 +165,26 @@
   <div id="settingsModal" class="modal hidden">
     <div class="modal-card">
       <div class="modal-head"><h3>Shop Settings & PIN Rotation</h3><button type="button" id="closeSettingsBtn" class="btn subtle">✕</button></div>
+      <div id="settingsFeedback" class="status-msg modal-feedback hidden" role="status"></div>
       <form id="settingsForm" class="login-form">
         <label class="field"><span>Business Name</span><input name="business_name" required /></label>
         <label class="field"><span>New Manager PIN (optional, min 4 chars)</span><input name="new_manager_pin" type="password" placeholder="Leave blank to keep current" /></label>
-        <label class="field"><span>Current Manager PIN</span><input name="manager_pin" type="password" placeholder="1234" required /></label>
+        <label class="field"><span>Current Manager PIN</span><input name="manager_pin" type="password" placeholder="Enter current Manager PIN" required /></label>
         <div class="modal-actions"><button type="submit" class="btn primary full">Save Settings</button></div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Change My Password Modal -->
+  <div id="changePasswordModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head"><h3>Change My Password</h3><button type="button" id="closeChangePasswordBtn" class="btn subtle">✕</button></div>
+      <div id="changePasswordFeedback" class="status-msg modal-feedback hidden" role="status"></div>
+      <form id="changePasswordForm" class="login-form">
+        <label class="field"><span>Current Password</span><input name="current_password" type="password" autocomplete="current-password" required /></label>
+        <label class="field"><span>New Password (min 4 chars)</span><input name="new_password" type="password" minlength="4" autocomplete="new-password" required /></label>
+        <label class="field"><span>Confirm New Password</span><input name="confirm_password" type="password" minlength="4" autocomplete="new-password" required /></label>
+        <div class="modal-actions"><button type="submit" class="btn primary full">Update Password</button></div>
       </form>
     </div>
   </div>
@@ -176,6 +193,7 @@
   <div id="inventoryModal" class="modal hidden">
     <div class="modal-card modal-wide">
       <div class="modal-head"><h3>Recipe BOM Inventory, Prep Batches & Waste Logs</h3><button type="button" id="closeInventoryBtn" class="btn subtle">✕</button></div>
+      <div id="inventoryFeedback" class="status-msg modal-feedback hidden" role="status"></div>
       <div id="inventoryContent" class="mod-groups"></div>
     </div>
   </div>
@@ -184,6 +202,7 @@
   <div id="paymentModal" class="modal hidden">
     <div class="modal-card modal-wide">
       <div class="modal-head"><div><h3>Checkout & Split Tenders</h3><div id="payDueLabel" class="muted small"></div></div><button type="button" id="closePaymentBtn" class="btn subtle">✕</button></div>
+      <div id="paymentFeedback" class="status-msg modal-feedback hidden" role="status"></div>
       <div id="paymentRows" class="mod-groups"></div>
       <div class="modal-actions"><button type="button" id="addTenderBtn" class="btn warm">+ Add Split Tender</button><button type="button" id="confirmSaleBtn" class="btn primary">Complete Sale</button></div>
     </div>
@@ -193,6 +212,7 @@
   <div id="receiptsModal" class="modal hidden">
     <div class="modal-card modal-wide">
       <div class="modal-head"><h3>Sequential Receipts & Voids</h3><button type="button" id="closeReceiptsBtn" class="btn subtle">✕</button></div>
+      <div id="receiptsFeedback" class="status-msg modal-feedback hidden" role="status"></div>
       <div class="grid-2" id="receiptsFilterBar">
         <label class="field"><span>Date</span><input id="receiptDateFilter" type="date" /></label>
         <label class="field"><span>Status</span>
@@ -226,6 +246,7 @@
   <div id="shiftsModal" class="modal hidden">
     <div class="modal-card modal-wide">
       <div class="modal-head"><h3>Shift Management & Blind Cash Count</h3><button type="button" id="closeShiftsBtn" class="btn subtle">✕</button></div>
+      <div id="shiftsFeedback" class="status-msg modal-feedback hidden" role="status"></div>
       <div id="shiftPanelContent" class="mod-groups"></div>
     </div>
   </div>
@@ -234,6 +255,7 @@
   <div id="heldModal" class="modal hidden">
     <div class="modal-card modal-wide">
       <div class="modal-head"><h3>Held Orders & Open Tabs</h3><button type="button" id="closeHeldBtn" class="btn subtle">✕</button></div>
+      <div id="heldFeedback" class="status-msg modal-feedback hidden" role="status"></div>
       <div id="heldList" class="held-list"></div>
     </div>
   </div>
@@ -269,8 +291,8 @@
         <button type="button" id="cancelLoginBtn" class="btn subtle hidden">✕</button>
       </div>
       <form id="loginForm" class="login-form">
-        <label class="field"><span>Username</span><input name="username" value="owner" autocomplete="username" required /></label>
-        <label class="field"><span>Password</span><input name="password" type="password" value="admin123" autocomplete="current-password" required /></label>
+        <label class="field"><span>Username</span><input name="username" placeholder="Username" autocomplete="username" required /></label>
+        <label class="field"><span>Password</span><input name="password" type="password" placeholder="Password" autocomplete="current-password" required /></label>
         <div id="loginError" class="status-msg error"></div>
         <div class="modal-actions"><button type="submit" class="btn primary full">Sign In</button></div>
       </form>
@@ -280,9 +302,22 @@
   <script>
     const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('pos_customer_channel') : null;
 
+    function escapeHtml(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function readStoredUser() {
+      try { return JSON.parse(localStorage.getItem('pos_user') || 'null'); } catch (_) { return null; }
+    }
+
     const state = {
       token: localStorage.getItem('pos_token') || '',
-      user: JSON.parse(localStorage.getItem('pos_user') || 'null'),
+      user: readStoredUser(),
       currencies: [],
       currencyCode: localStorage.getItem('pos_currency') || 'USD',
       products: [],
@@ -333,14 +368,16 @@
       paymentModal: document.getElementById('paymentModal'), paymentRows: document.getElementById('paymentRows'), payDueLabel: document.getElementById('payDueLabel'),
       closePaymentBtn: document.getElementById('closePaymentBtn'), addTenderBtn: document.getElementById('addTenderBtn'), confirmSaleBtn: document.getElementById('confirmSaleBtn'),
       clearCartBtn: document.getElementById('clearCartBtn'), statusMessage: document.getElementById('statusMessage'),
-      fxModal: document.getElementById('fxModal'), fxList: document.getElementById('fxList'), fxManagerPin: document.getElementById('fxManagerPin'), closeFxBtn: document.getElementById('closeFxBtn'),
+      fxModal: document.getElementById('fxModal'), fxFeedback: document.getElementById('fxFeedback'), fxList: document.getElementById('fxList'), fxManagerPin: document.getElementById('fxManagerPin'), closeFxBtn: document.getElementById('closeFxBtn'),
       reportsModal: document.getElementById('reportsModal'), reportsContent: document.getElementById('reportsContent'), closeReportsBtn: document.getElementById('closeReportsBtn'),
       usersModal: document.getElementById('usersModal'), usersFeedback: document.getElementById('usersFeedback'), usersContent: document.getElementById('usersContent'), closeUsersBtn: document.getElementById('closeUsersBtn'),
-      settingsModal: document.getElementById('settingsModal'), settingsForm: document.getElementById('settingsForm'), closeSettingsBtn: document.getElementById('closeSettingsBtn'),
-      inventoryModal: document.getElementById('inventoryModal'), inventoryContent: document.getElementById('inventoryContent'), closeInventoryBtn: document.getElementById('closeInventoryBtn'),
-      receiptsModal: document.getElementById('receiptsModal'), receiptsList: document.getElementById('receiptsList'), closeReceiptsBtn: document.getElementById('closeReceiptsBtn'),
-      shiftsModal: document.getElementById('shiftsModal'), shiftPanelContent: document.getElementById('shiftPanelContent'), closeShiftsBtn: document.getElementById('closeShiftsBtn'),
-      heldModal: document.getElementById('heldModal'), heldList: document.getElementById('heldList'), closeHeldBtn: document.getElementById('closeHeldBtn'),
+      settingsModal: document.getElementById('settingsModal'), settingsFeedback: document.getElementById('settingsFeedback'), settingsForm: document.getElementById('settingsForm'), closeSettingsBtn: document.getElementById('closeSettingsBtn'),
+      changePasswordModal: document.getElementById('changePasswordModal'), changePasswordFeedback: document.getElementById('changePasswordFeedback'), changePasswordForm: document.getElementById('changePasswordForm'), closeChangePasswordBtn: document.getElementById('closeChangePasswordBtn'),
+      inventoryModal: document.getElementById('inventoryModal'), inventoryFeedback: document.getElementById('inventoryFeedback'), inventoryContent: document.getElementById('inventoryContent'), closeInventoryBtn: document.getElementById('closeInventoryBtn'),
+      paymentFeedback: document.getElementById('paymentFeedback'),
+      receiptsModal: document.getElementById('receiptsModal'), receiptsFeedback: document.getElementById('receiptsFeedback'), receiptsList: document.getElementById('receiptsList'), closeReceiptsBtn: document.getElementById('closeReceiptsBtn'),
+      shiftsModal: document.getElementById('shiftsModal'), shiftsFeedback: document.getElementById('shiftsFeedback'), shiftPanelContent: document.getElementById('shiftPanelContent'), closeShiftsBtn: document.getElementById('closeShiftsBtn'),
+      heldModal: document.getElementById('heldModal'), heldFeedback: document.getElementById('heldFeedback'), heldList: document.getElementById('heldList'), closeHeldBtn: document.getElementById('closeHeldBtn'),
       loginModal: document.getElementById('loginModal'), loginForm: document.getElementById('loginForm'), loginError: document.getElementById('loginError'), cancelLoginBtn: document.getElementById('cancelLoginBtn'),
       addProductForm: document.getElementById('addProductForm'), modifierModal: document.getElementById('modifierModal'),
       modProductName: document.getElementById('modProductName'), modProductMeta: document.getElementById('modProductMeta'), modifierGroupsContainer: document.getElementById('modifierGroupsContainer'),
@@ -348,11 +385,20 @@
     };
 
     function setStatus(msg, isError = false) { el.statusMessage.textContent = msg; el.statusMessage.className = `status-msg ${isError ? 'error' : 'ok'}`; }
+    function setModalFeedback(targetEl, msg, isError = false) {
+      if (targetEl) {
+        if (!msg) {
+          targetEl.textContent = '';
+          targetEl.className = 'status-msg modal-feedback hidden';
+        } else {
+          targetEl.textContent = msg;
+          targetEl.className = `status-msg modal-feedback ${isError ? 'error' : 'ok'}`;
+        }
+      }
+      if (msg) setStatus(msg, isError);
+    }
     function setUsersFeedback(msg, isError = false) {
-      el.usersFeedback.textContent = msg;
-      el.usersFeedback.className = `status-msg ${isError ? 'error' : 'ok'}`;
-      el.usersFeedback.classList.remove('hidden');
-      setStatus(msg, isError);
+      setModalFeedback(el.usersFeedback, msg, isError);
     }
     function hasPerm(perm) {
       const role = String(state.user?.role || '').toUpperCase();
@@ -397,6 +443,20 @@
     }
     function formatConverted(usdCents) { return formatCurrencyValue(usdCents, getCurrency()); }
     function formatShiftMoney(usdCents) { return formatCurrencyValue(usdCents, getShiftCurrency()); }
+    function formatMoneyByCode(usdCents, code, fxOverride = null) {
+      const upper = String(code || 'USD').toUpperCase();
+      if (fxOverride && Number.isFinite(Number(fxOverride.rate_per_usd_unit)) && Number(fxOverride.rate_per_usd_unit) > 0) {
+        return formatCurrencyValue(usdCents, {
+          code: upper,
+          symbol: fxOverride.symbol || (upper === 'KHR' ? '៛' : upper === 'PHP' ? '₱' : '$'),
+          decimals: Number.isFinite(Number(fxOverride.decimals)) ? Number(fxOverride.decimals) : (upper === 'KHR' ? 0 : 2),
+          rate_per_usd_unit: Number(fxOverride.rate_per_usd_unit),
+          cash_rounding_step: Math.max(1, Number(fxOverride.cash_rounding_step || 1))
+        });
+      }
+      const cur = state.currencies.find(c => c.code === upper) || { code: 'USD', symbol: '$', decimals: 2, rate_per_usd_unit: 100, cash_rounding_step: 1 };
+      return formatCurrencyValue(usdCents, cur);
+    }
     function getLineUnitCents(line) { return Number(line.product.price_usd_cents || 0) + Number(line.modDeltaPerUnit || 0); }
     function getSubtotalCents() { return state.cart.reduce((s, l) => s + getLineUnitCents(l) * l.quantity, 0); }
     function getCupDiscountCents() {
@@ -446,7 +506,7 @@
     function renderCurrencies() {
       const locked = Boolean(state.openShift && state.openShift.currency_code);
       const effectiveCode = locked ? String(state.openShift.currency_code).toUpperCase() : state.currencyCode;
-      el.currencySelect.innerHTML = state.currencies.map(c => `<option value="${c.code}" ${c.code === effectiveCode ? 'selected' : ''}>${c.code} (${c.symbol})</option>`).join('');
+      el.currencySelect.innerHTML = state.currencies.map(c => `<option value="${escapeHtml(c.code)}" ${c.code === effectiveCode ? 'selected' : ''}>${escapeHtml(c.code)} (${escapeHtml(c.symbol)})</option>`).join('');
       el.currencySelect.disabled = locked;
       el.currencySelect.title = locked ? `Locked to active shift currency (${effectiveCode})` : 'Select display currency';
     }
@@ -454,24 +514,25 @@
     function openFxModal() {
       if (!state.token) return applyLoginGate(false);
       if (!hasPerm('fx_rates')) return setStatus('Missing permission: fx_rates.', true);
+      setModalFeedback(el.fxFeedback, '');
       const ordered = ['USD', 'KHR', 'PHP']
         .map(code => state.currencies.find(c => c.code === code))
         .filter(Boolean)
         .concat(state.currencies.filter(c => !['USD', 'KHR', 'PHP'].includes(c.code)));
 
       el.fxList.innerHTML = ordered.map(c => `
-        <form class="card fx-row-form" data-code="${c.code}">
+        <form class="card fx-row-form" data-code="${escapeHtml(c.code)}">
           <div class="panel-header">
-            <strong>${c.code}</strong>
-            <span class="muted small">${c.code === 'USD' ? 'Base currency (rate locked at 100)' : 'Editable FX & cash rounding'}</span>
+            <strong>${escapeHtml(c.code)}</strong>
+            <span class="muted small">${c.code === 'USD' ? 'Base currency (rate locked at 100)' : `1 USD = ${(Number(c.rate_per_usd_unit || 100) / 100).toLocaleString()} ${escapeHtml(c.code)}`}</span>
           </div>
           <div class="grid-2">
-            <label class="field"><span>Symbol</span><input name="symbol" value="${c.symbol}" required /></label>
-            <label class="field"><span>Decimals (0-4)</span><input name="decimals" type="number" min="0" max="4" value="${c.decimals}" ${c.code === 'USD' ? 'disabled' : ''} required /></label>
-            <label class="field"><span>Rate per $1 USD (×100)</span><input name="rate_per_usd_unit" type="number" min="1" value="${c.rate_per_usd_unit}" ${c.code === 'USD' ? 'disabled' : ''} required /></label>
-            <label class="field"><span>Cash Rounding Step</span><input name="cash_rounding_step" type="number" min="1" value="${c.cash_rounding_step}" required /></label>
+            <label class="field"><span>Symbol</span><input name="symbol" value="${escapeHtml(c.symbol)}" required /></label>
+            <label class="field"><span>Decimals (0-4)</span><input name="decimals" type="number" min="0" max="4" value="${Number(c.decimals)}" ${c.code === 'USD' ? 'disabled' : ''} required /></label>
+            <label class="field"><span>Rate per $1 USD (×100)</span><input name="rate_per_usd_unit" type="number" min="1" value="${Number(c.rate_per_usd_unit)}" ${c.code === 'USD' ? 'disabled' : ''} required /></label>
+            <label class="field"><span>Cash Rounding Step</span><input name="cash_rounding_step" type="number" min="1" value="${Number(c.cash_rounding_step)}" required /></label>
           </div>
-          <button type="submit" class="btn primary">Save ${c.code}</button>
+          <button type="submit" class="btn primary">Save ${escapeHtml(c.code)}</button>
         </form>
       `).join('');
 
@@ -479,7 +540,7 @@
         form.addEventListener('submit', async (e) => {
           e.preventDefault();
           const pin = el.fxManagerPin.value.trim();
-          if (!pin) return setStatus('Enter Manager PIN before saving FX rates.', true);
+          if (!pin) return setModalFeedback(el.fxFeedback, 'Enter Manager PIN before saving FX rates.', true);
           const code = form.dataset.code;
           const fd = new FormData(form);
           const payload = {
@@ -494,11 +555,11 @@
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
             body: JSON.stringify(payload)
           });
-          const data = await res.json();
-          if (!res.ok) return setStatus(data.error || 'Could not update currency.', true);
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) return setModalFeedback(el.fxFeedback, data.error || 'Could not update currency.', true);
           await loadAllData();
           openFxModal();
-          setStatus(`Updated ${code} FX settings.`);
+          setModalFeedback(el.fxFeedback, `Updated ${code} FX settings.`);
         });
       });
       el.fxModal.classList.remove('hidden');
@@ -507,20 +568,20 @@
     function renderProducts() {
       const pinned = state.products.filter(p => p.is_pinned && p.stock_quantity > 0);
       el.pinnedStrip.classList.toggle('hidden', !pinned.length);
-      el.pinnedStrip.innerHTML = pinned.length ? `<span class="pinned-label">Favorites:</span>` + pinned.map(p => `<button type="button" class="pin-chip" data-id="${p.id}">★ ${p.name} · ${formatShiftMoney(p.price_usd_cents)}</button>`).join('') : '';
+      el.pinnedStrip.innerHTML = pinned.length ? `<span class="pinned-label">Favorites:</span>` + pinned.map(p => `<button type="button" class="pin-chip" data-id="${Number(p.id)}">★ ${escapeHtml(p.name)} · ${escapeHtml(formatShiftMoney(p.price_usd_cents))}</button>`).join('') : '';
       el.pinnedStrip.querySelectorAll('.pin-chip').forEach(btn => btn.addEventListener('click', () => openModifierModal(Number(btn.dataset.id))));
 
       const q = el.searchInput.value.trim().toLowerCase();
       const filtered = state.products.filter(p => !q || p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q));
       el.productGrid.innerHTML = filtered.length ? filtered.map(p => `
         <div class="product-card-wrap">
-          <button type="button" class="product-card" data-id="${p.id}" ${p.stock_quantity <= 0 ? 'disabled' : ''}>
-            <div class="card-top"><span class="sku">${p.sku}</span><span class="station-tag">${p.station || 'ESPRESSO'}</span></div>
-            <div class="name">${p.name}</div>
-            <div class="price">${formatShiftMoney(p.price_usd_cents)}</div>
-            <div class="meta">${formatUsd(p.price_usd_cents)} · Stock: ${p.stock_quantity} · BOM: ${(p.recipe || []).length}</div>
+          <button type="button" class="product-card" data-id="${Number(p.id)}" ${p.stock_quantity <= 0 ? 'disabled' : ''}>
+            <div class="card-top"><span class="sku">${escapeHtml(p.sku)}</span><span class="station-tag">${escapeHtml(p.station || 'ESPRESSO')}</span></div>
+            <div class="name">${escapeHtml(p.name)}</div>
+            <div class="price">${escapeHtml(formatShiftMoney(p.price_usd_cents))}</div>
+            <div class="meta">${escapeHtml(formatUsd(p.price_usd_cents))} · Stock: ${Number(p.stock_quantity)} · BOM: ${(p.recipe || []).length}</div>
           </button>
-          <button type="button" class="pin-toggle ${p.is_pinned ? 'active' : ''}" data-pin="${p.id}">★</button>
+          <button type="button" class="pin-toggle ${p.is_pinned ? 'active' : ''}" data-pin="${Number(p.id)}">★</button>
         </div>
       `).join('') : '<div class="empty">No active menu items yet.</div>';
 
@@ -530,7 +591,11 @@
         if (!state.token) return applyLoginGate(false);
         if (!hasPerm('catalogue')) return setStatus('Missing permission: catalogue.', true);
         const res = await fetch(`/api/products/${Number(btn.dataset.pin)}/pin`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: '{}' });
-        if (res.ok) await loadAllData();
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          return setStatus(err.error || 'Could not update favorite pin.', true);
+        }
+        await loadAllData();
       }));
     }
 
@@ -548,8 +613,8 @@
       el.modProductMeta.textContent = `Base ${formatShiftMoney(product.price_usd_cents)} · Station: ${product.station}`;
       el.modifierGroupsContainer.innerHTML = state.modifierGroups.map(g => `
         <div class="mod-group">
-          <div class="mod-group-title"><span>${g.name}</span><small>${g.selection_type === 'SINGLE' ? 'Pick 1' : 'Multi'}</small></div>
-          <div class="chip-row">${g.options.map(o => `<button type="button" class="chip ${state.selectedModIds.has(o.id) ? 'active' : ''}" data-group-id="${g.id}" data-selection="${g.selection_type}" data-opt-id="${o.id}">${o.name}${o.price_delta_usd_cents ? ` (+${formatShiftMoney(o.price_delta_usd_cents)})` : ''}</button>`).join('')}</div>
+          <div class="mod-group-title"><span>${escapeHtml(g.name)}</span><small>${g.selection_type === 'SINGLE' ? 'Pick 1' : 'Multi'}</small></div>
+          <div class="chip-row">${g.options.map(o => `<button type="button" class="chip ${state.selectedModIds.has(o.id) ? 'active' : ''}" data-group-id="${Number(g.id)}" data-selection="${escapeHtml(g.selection_type)}" data-opt-id="${Number(o.id)}">${escapeHtml(o.name)}${o.price_delta_usd_cents ? ` (+${escapeHtml(formatShiftMoney(o.price_delta_usd_cents))})` : ''}</button>`).join('')}</div>
         </div>
       `).join('');
       el.modifierGroupsContainer.querySelectorAll('.chip').forEach(chip => chip.addEventListener('click', () => {
@@ -564,16 +629,27 @@
 
     function closeModifierModal() { el.modifierModal.classList.add('hidden'); state.activeProduct = null; state.selectedModIds.clear(); }
 
+    function buildCartSig(productId, modIds) {
+      return `${productId}:${[...new Set(modIds.map(Number))].sort((a, b) => a - b).join(',')}`;
+    }
+
+    function getCartQtyForProduct(productId) {
+      return state.cart.filter(c => c.product.id === productId).reduce((s, c) => s + Number(c.quantity || 0), 0);
+    }
+
     function addConfiguredItemToCart(product, modIds) {
+      const uniqueIds = [...new Set(modIds.map(Number))];
+      const currentQtyInCart = getCartQtyForProduct(product.id);
+      if (currentQtyInCart >= product.stock_quantity) {
+        return setStatus(`Max stock reached for ${product.name} (${product.stock_quantity} available).`, true);
+      }
       const allOpts = state.modifierGroups.flatMap(g => g.options);
-      const selectedMods = allOpts.filter(o => modIds.includes(o.id));
+      const selectedMods = allOpts.filter(o => uniqueIds.includes(o.id));
       const modDeltaPerUnit = selectedMods.reduce((s, o) => s + Number(o.price_delta_usd_cents || 0), 0);
-      const sig = `${product.id}:${[...modIds].sort((a, b) => a - b).join(',')}`;
+      const sig = buildCartSig(product.id, uniqueIds);
       const existing = state.cart.find(c => c.sig === sig);
-      if (existing) {
-        if (existing.quantity >= product.stock_quantity) return setStatus(`Max stock reached for ${product.name}.`, true);
-        existing.quantity += 1;
-      } else state.cart.push({ sig, product, quantity: 1, modifiers: selectedMods, modDeltaPerUnit });
+      if (existing) existing.quantity += 1;
+      else state.cart.push({ sig, product, quantity: 1, modifiers: selectedMods, modDeltaPerUnit });
       renderCart(); syncCustomerDisplay();
     }
 
@@ -582,20 +658,30 @@
       const hasDrink = state.cart.some(c => c.product.station !== 'BAKERY');
       const shotOpt = state.modifierGroups.flatMap(g => g.options).find(o => o.name.includes('+1 Espresso Shot'));
       const btns = [];
-      if (shotOpt && hasDrink) btns.push(`<button type="button" class="upsell-chip" id="upsellShotBtn">+1 Espresso Shot (+${formatShiftMoney(75)})</button>`);
+      if (shotOpt && hasDrink) btns.push(`<button type="button" class="upsell-chip" id="upsellShotBtn">+1 Espresso Shot (+${escapeHtml(formatShiftMoney(shotOpt.price_delta_usd_cents || 0))})</button>`);
       if (hasDrink && !hasBakery) {
-        const bakeryItem = state.products.find(p => p.station === 'BAKERY' && p.stock_quantity > 0);
-        if (bakeryItem) btns.push(`<button type="button" class="upsell-chip" id="upsellBakeryBtn">Pair: ${bakeryItem.name} (${formatShiftMoney(bakeryItem.price_usd_cents)})</button>`);
+        const bakeryItem = state.products.find(p => p.station === 'BAKERY' && p.stock_quantity > getCartQtyForProduct(p.id));
+        if (bakeryItem) btns.push(`<button type="button" class="upsell-chip" id="upsellBakeryBtn">Pair: ${escapeHtml(bakeryItem.name)} (${escapeHtml(formatShiftMoney(bakeryItem.price_usd_cents))})</button>`);
       }
       el.upsellButtons.innerHTML = btns.join('') || '<span class="muted small">No pairing prompts for current cart.</span>';
       document.getElementById('upsellShotBtn')?.addEventListener('click', () => {
         const idx = [...state.cart].map((c, i) => ({ c, i })).reverse().find(x => x.c.product.station !== 'BAKERY')?.i;
         if (idx === undefined) return;
         const line = state.cart[idx];
-        if (!line.modifiers.some(m => m.id === shotOpt.id)) { line.modifiers.push(shotOpt); line.modDeltaPerUnit += Number(shotOpt.price_delta_usd_cents || 0); renderCart(); syncCustomerDisplay(); }
+        if (!line.modifiers.some(m => m.id === shotOpt.id)) {
+          line.modifiers.push(shotOpt);
+          line.modDeltaPerUnit = line.modifiers.reduce((s, m) => s + Number(m.price_delta_usd_cents || 0), 0);
+          line.sig = buildCartSig(line.product.id, line.modifiers.map(m => m.id));
+          const dupIdx = state.cart.findIndex((c, i) => i !== idx && c.sig === line.sig);
+          if (dupIdx !== -1) {
+            state.cart[dupIdx].quantity += line.quantity;
+            state.cart.splice(idx, 1);
+          }
+          renderCart(); syncCustomerDisplay();
+        }
       });
       document.getElementById('upsellBakeryBtn')?.addEventListener('click', () => {
-        const b = state.products.find(p => p.station === 'BAKERY' && p.stock_quantity > 0);
+        const b = state.products.find(p => p.station === 'BAKERY' && p.stock_quantity > getCartQtyForProduct(p.id));
         if (b) addConfiguredItemToCart(b, []);
       });
     }
@@ -605,7 +691,7 @@
       el.activeTabBadge.classList.toggle('hidden', !state.activeHeldId);
       el.cartItems.innerHTML = state.cart.length ? state.cart.map((line, idx) => `
         <div class="cart-row">
-          <div><div class="name">${line.quantity} × ${line.product.name}</div>${line.modifiers.length ? `<div class="mods">${line.modifiers.map(m => m.name).join(' · ')}</div>` : ''}<div class="meta">${formatShiftMoney(getLineUnitCents(line) * line.quantity)}</div></div>
+          <div><div class="name">${Number(line.quantity)} × ${escapeHtml(line.product.name)}</div>${line.modifiers.length ? `<div class="mods">${escapeHtml(line.modifiers.map(m => m.name).join(' · '))}</div>` : ''}<div class="meta">${escapeHtml(formatShiftMoney(getLineUnitCents(line) * line.quantity))}</div></div>
           <button type="button" class="btn subtle" data-remove="${idx}">✕</button>
         </div>
       `).join('') : '<div class="empty">Cart is empty. Tap a cozy drink to start.</div>';
@@ -636,8 +722,8 @@
       el.paymentRows.innerHTML = state.tenders.map((t, idx) => `
         <div class="tender-row">
           <select data-idx="${idx}" class="tender-method">${['CASH', 'CARD', 'QR_PAY', 'BANK_TRANSFER', 'GIFT_CARD'].map(m => `<option value="${m}" ${t.method === m ? 'selected' : ''}>${m}</option>`).join('')}</select>
-          <input type="number" min="1" class="tender-amt" data-idx="${idx}" value="${t.amount_usd_cents}" />
-          <input type="text" class="tender-ref" data-idx="${idx}" value="${t.reference_code || ''}" placeholder="Ref / Last 4" />
+          <input type="number" min="1" class="tender-amt" data-idx="${idx}" value="${Number(t.amount_usd_cents)}" title="Amount in USD cents" />
+          <input type="text" class="tender-ref" data-idx="${idx}" value="${escapeHtml(t.reference_code || '')}" placeholder="Ref / Last 4" />
           <label class="inline-check"><input type="checkbox" class="tender-ver" data-idx="${idx}" ${t.verified ? 'checked' : ''} /> Verified</label>
           ${state.tenders.length > 1 ? `<button type="button" class="btn subtle" data-del="${idx}">✕</button>` : ''}
         </div>
@@ -676,18 +762,18 @@
       el.reportsContent.innerHTML = `
         <div class="card">
           <div class="panel-header">
-            <h4>Sales Summary (${data.date})</h4>
+            <h4>Sales Summary (${escapeHtml(data.date)})</h4>
             <div class="row-actions">
-              <input id="reportDateInput" type="date" value="${data.date}" />
+              <input id="reportDateInput" type="date" value="${escapeHtml(data.date)}" />
               <button type="button" id="loadReportDateBtn" class="btn subtle">Load</button>
             </div>
           </div>
           <div class="shift-metrics">
-            <div><span>Orders</span><strong>${t.total_orders || 0}</strong></div>
-            <div><span>Net Sales</span><strong>${formatShiftMoney(t.net_sales_usd_cents)}</strong></div>
-            <div><span>Tips</span><strong>${formatShiftMoney(t.tip_usd_cents)}</strong></div>
-            <div><span>Discounts</span><strong>-${formatShiftMoney(t.discount_usd_cents)}</strong></div>
-            <div><span>Voids</span><strong>${formatShiftMoney(t.voided_usd_cents)}</strong></div>
+            <div><span>Orders</span><strong>${Number(t.total_orders || 0)}</strong></div>
+            <div><span>Net Sales</span><strong>${escapeHtml(formatShiftMoney(t.net_sales_usd_cents))}</strong></div>
+            <div><span>Tips</span><strong>${escapeHtml(formatShiftMoney(t.tip_usd_cents))}</strong></div>
+            <div><span>Discounts</span><strong>-${escapeHtml(formatShiftMoney(t.discount_usd_cents))}</strong></div>
+            <div><span>Voids</span><strong>${escapeHtml(formatShiftMoney(t.voided_usd_cents))}</strong></div>
           </div>
           <div class="row-actions">
             <button type="button" class="btn primary" id="exportSalesCsvBtn">Export Sales CSV</button>
@@ -697,15 +783,15 @@
         </div>
         <div class="card">
           <h4>Payment Methods</h4>
-          <div class="held-list">${(data.paymentsBreakdown || []).map(p => `<div class="held-card"><strong>${p.method}</strong><span>${p.tx_count} tx · ${formatShiftMoney(p.amount_usd_cents)}</span></div>`).join('') || '<div class="empty">No payments today.</div>'}</div>
+          <div class="held-list">${(data.paymentsBreakdown || []).map(p => `<div class="held-card"><strong>${escapeHtml(p.method)}</strong><span>${Number(p.tx_count)} tx · ${escapeHtml(formatShiftMoney(p.amount_usd_cents))}</span></div>`).join('') || '<div class="empty">No payments today.</div>'}</div>
         </div>
         <div class="card">
           <h4>Top Selling Items</h4>
-          <div class="held-list">${(data.topItems || []).map(i => `<div class="held-card"><div><strong>${i.name}</strong> <span class="muted small">${i.sku}</span></div><span>${i.qty_sold} sold · ${formatShiftMoney(i.gross_usd_cents)}</span></div>`).join('') || '<div class="empty">No completed items today.</div>'}</div>
+          <div class="held-list">${(data.topItems || []).map(i => `<div class="held-card"><div><strong>${escapeHtml(i.name)}</strong> <span class="muted small">${escapeHtml(i.sku)}</span></div><span>${Number(i.qty_sold)} sold · ${escapeHtml(formatShiftMoney(i.gross_usd_cents))}</span></div>`).join('') || '<div class="empty">No completed items today.</div>'}</div>
         </div>
         <div class="card">
           <h4>Recent Audit Trail</h4>
-          <div class="held-list">${(data.recentAudit || []).map(a => `<div class="held-card"><div><strong>${a.action}</strong> · ${a.entity_type} #${a.entity_id}<div class="muted small">${a.detail || ''} · ${a.actor_name || 'system'}</div></div><span class="muted small">${a.created_at}</span></div>`).join('')}</div>
+          <div class="held-list">${(data.recentAudit || []).map(a => `<div class="held-card"><div><strong>${escapeHtml(a.action)}</strong> · ${escapeHtml(a.entity_type)} #${escapeHtml(a.entity_id)}<div class="muted small">${escapeHtml(a.detail || '')} · ${escapeHtml(a.actor_name || 'system')}</div></div><span class="muted small">${escapeHtml(a.created_at)}</span></div>`).join('')}</div>
         </div>
       `;
       document.getElementById('loadReportDateBtn')?.addEventListener('click', () => openReportsModal(document.getElementById('reportDateInput').value));
@@ -736,7 +822,7 @@
             <label class="field"><span>Password (min 4 chars)</span><input name="password" type="password" minlength="4" required /></label>
             <label class="field"><span>Role</span><select name="role">${creatableRoles.map(r => `<option value="${r}" ${r === 'CASHIER' ? 'selected' : ''}>${r}</option>`).join('')}</select></label>
             <label class="field"><span>Approval Status</span><select name="approval_status"><option value="APPROVED">APPROVED</option><option value="PENDING">PENDING</option></select></label>
-            <label class="field"><span>Manager PIN</span><input name="manager_pin" type="password" placeholder="1234" required /></label>
+            <label class="field"><span>Manager PIN</span><input name="manager_pin" type="password" placeholder="Enter Manager PIN" required /></label>
           </div>
           <button type="submit" class="btn primary">Create Staff User</button>
         </form>
@@ -748,17 +834,18 @@
           return `
             <div class="held-card">
               <div>
-                <strong>${u.full_name}</strong>
-                <span class="muted small">@${u.username}</span>
-                <span class="status-badge ${u.approval_status === 'APPROVED' ? 'completed' : 'voided'}">${u.approval_status}</span>
+                <strong>${escapeHtml(u.full_name)}</strong>
+                <span class="muted small">@${escapeHtml(u.username)}</span>
+                <span class="status-badge ${u.approval_status === 'APPROVED' ? 'completed' : 'voided'}">${escapeHtml(u.approval_status)}</span>
                 ${u.must_change_password ? '<span class="status-badge voided">RESET PENDING</span>' : ''}
               </div>
               <div class="row-actions">
-                <select class="user-role-sel" data-id="${u.id}" ${isProtectedOwner ? 'disabled' : ''}>${roles.map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''} ${r === 'OWNER' && actorRole !== 'OWNER' ? 'disabled' : ''}>${r}</option>`).join('')}</select>
-                <button type="button" class="btn warm" data-approve="${u.id}" ${isProtectedOwner ? 'disabled' : ''}>Approve</button>
-                ${u.must_change_password ? `<button type="button" class="btn warm" data-clear-reset="${u.id}" data-user="${u.username}" ${isProtectedOwner ? 'disabled' : ''}>Clear Reset</button>` : ''}
-                <button type="button" class="btn subtle" data-reset-pw="${u.id}" data-user="${u.username}" ${canResetPw ? '' : 'disabled title="Only an admin can reset another user’s password"'}>Reset PW</button>
-                <button type="button" class="btn danger" data-revoke="${u.id}" data-user="${u.username}" ${canRevoke ? '' : 'disabled title="Protected OWNER account"'}>Revoke</button>
+                <select class="user-role-sel" data-id="${Number(u.id)}" ${isProtectedOwner ? 'disabled' : ''}>${roles.map(r => `<option value="${escapeHtml(r)}" ${u.role === r ? 'selected' : ''} ${r === 'OWNER' && actorRole !== 'OWNER' ? 'disabled' : ''}>${escapeHtml(r)}</option>`).join('')}</select>
+                <button type="button" class="btn warm" data-approve="${Number(u.id)}" ${isProtectedOwner ? 'disabled' : ''}>Approve</button>
+                ${u.approval_status !== 'REJECTED' && !isSelf ? `<button type="button" class="btn subtle" data-reject="${Number(u.id)}" data-user="${escapeHtml(u.username)}" ${isProtectedOwner ? 'disabled' : ''}>Reject</button>` : ''}
+                ${u.must_change_password ? `<button type="button" class="btn warm" data-clear-reset="${Number(u.id)}" data-user="${escapeHtml(u.username)}" ${isProtectedOwner ? 'disabled' : ''}>Clear Reset</button>` : ''}
+                <button type="button" class="btn subtle" data-reset-pw="${Number(u.id)}" data-user="${escapeHtml(u.username)}" ${canResetPw ? '' : 'disabled title="Use Change My Password for your own account"'}>Reset PW</button>
+                <button type="button" class="btn danger" data-revoke="${Number(u.id)}" data-user="${escapeHtml(u.username)}" ${canRevoke ? '' : 'disabled title="Protected OWNER account"'}>Revoke</button>
               </div>
             </div>
           `;
@@ -777,11 +864,22 @@
       el.usersContent.querySelectorAll('[data-approve]').forEach(btn => btn.addEventListener('click', async () => {
         const id = Number(btn.dataset.approve);
         const role = el.usersContent.querySelector(`.user-role-sel[data-id="${id}"]`)?.value || 'CASHIER';
-        const pin = prompt('Manager PIN:', '1234'); if (!pin) return;
+        const pin = prompt('Manager PIN:'); if (!pin) return;
         const r = await fetch(`/api/users/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ role, approval_status: 'APPROVED', manager_pin: pin }) });
-        const d = await r.json();
+        const d = await r.json().catch(() => ({}));
         if (!r.ok) return setUsersFeedback(d.error || 'Approve failed.', true);
         setUsersFeedback(`Approved @${d.user.username}.`);
+        await openUsersModal(false);
+      }));
+
+      el.usersContent.querySelectorAll('[data-reject]').forEach(btn => btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.reject);
+        const username = btn.dataset.user;
+        const pin = prompt(`Manager PIN to reject @${username}:`); if (!pin) return;
+        const r = await fetch(`/api/users/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ approval_status: 'REJECTED', manager_pin: pin }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return setUsersFeedback(d.error || 'Reject failed.', true);
+        setUsersFeedback(`Rejected @${d.user.username}.`);
         await openUsersModal(false);
       }));
 
@@ -789,13 +887,13 @@
         const id = Number(btn.dataset.clearReset);
         const username = btn.dataset.user;
         const role = el.usersContent.querySelector(`.user-role-sel[data-id="${id}"]`)?.value || 'CASHIER';
-        const pin = prompt('Manager PIN:', '1234'); if (!pin) return;
+        const pin = prompt('Manager PIN:'); if (!pin) return;
         const r = await fetch(`/api/users/${id}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
           body: JSON.stringify({ role, approval_status: 'APPROVED', clear_must_change_password: true, manager_pin: pin })
         });
-        const d = await r.json();
+        const d = await r.json().catch(() => ({}));
         if (!r.ok) return setUsersFeedback(d.error || 'Could not clear reset flag.', true);
         setUsersFeedback(`Cleared RESET PENDING for @${username}.`);
         await openUsersModal(false);
@@ -806,14 +904,14 @@
         const username = btn.dataset.user;
         const newPassword = prompt(`New password for @${username} (min 4 chars):`);
         if (!newPassword) return;
-        const pin = prompt('Manager PIN:', '1234');
+        const pin = prompt('Manager PIN:');
         if (!pin) return;
         const r = await fetch(`/api/users/${id}/reset-password`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
           body: JSON.stringify({ new_password: newPassword, must_change_password: true, manager_pin: pin })
         });
-        const d = await r.json();
+        const d = await r.json().catch(() => ({}));
         if (!r.ok) return setUsersFeedback(d.error || 'Password reset failed.', true);
         setUsersFeedback(`Reset password for @${username} and revoked active sessions.`);
         await openUsersModal(false);
@@ -822,14 +920,14 @@
       el.usersContent.querySelectorAll('[data-revoke]').forEach(btn => btn.addEventListener('click', async () => {
         const id = Number(btn.dataset.revoke);
         const username = btn.dataset.user;
-        const pin = prompt('Manager PIN:', '1234');
+        const pin = prompt('Manager PIN:');
         if (!pin) return;
         const r = await fetch(`/api/users/${id}/revoke-sessions`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
           body: JSON.stringify({ manager_pin: pin })
         });
-        const d = await r.json();
+        const d = await r.json().catch(() => ({}));
         if (!r.ok) return setUsersFeedback(d.error || 'Session revoke failed.', true);
         setUsersFeedback(`Revoked ${d.revoked} session(s) for @${username}.`);
       }));
@@ -840,8 +938,9 @@
     async function openSettingsModal() {
       if (!state.token) return applyLoginGate(false);
       if (!hasPerm('business_settings')) return setStatus('Missing permission: business_settings.', true);
+      setModalFeedback(el.settingsFeedback, '');
       const res = await fetch('/api/settings', { headers: { Authorization: `Bearer ${state.token}` } });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) return setStatus(data.error || 'Could not load settings.', true);
       el.settingsForm.business_name.value = data.business_name || '';
       el.settingsForm.new_manager_pin.value = '';
@@ -850,12 +949,25 @@
       el.settingsModal.classList.remove('hidden');
     }
 
-    async function openInventoryModal() {
+    function openChangePasswordModal(forced = false) {
+      if (!state.token) return applyLoginGate(false);
+      el.changePasswordForm.reset();
+      el.closeChangePasswordBtn.classList.toggle('hidden', forced);
+      setModalFeedback(
+        el.changePasswordFeedback,
+        forced ? 'You must set a new password before continuing.' : '',
+        forced
+      );
+      el.changePasswordModal.classList.remove('hidden');
+    }
+
+    async function openInventoryModal(resetFeedback = true) {
       if (!state.token) return applyLoginGate(false);
       if (!hasPerm('inventory')) return setStatus('Missing permission: inventory.', true);
+      if (resetFeedback) setModalFeedback(el.inventoryFeedback, '');
       const canStockAdjust = hasPerm('stock_adjust');
       const res = await fetch('/api/inventory/overview', { headers: { Authorization: `Bearer ${state.token}` } });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) return setStatus(data.error || 'Could not load inventory.', true);
       const ings = data.ingredients || [], lowStock = data.lowStock || [], batches = data.batches || [], waste = data.waste || [], wasteByReason = data.wasteByReason || [];
       const allOpts = state.modifierGroups.flatMap(g => g.options);
@@ -863,32 +975,32 @@
       el.inventoryContent.innerHTML = `
         <div class="card">
           <h4>Summary · Low Stock: ${lowStock.length} · Waste Entries: ${waste.length}</h4>
-          <div class="chip-row">${wasteByReason.map(w => `<span class="chip">${w.reason_code}: ${Number(w.total_qty).toFixed(1)} (${w.entries})</span>`).join('') || '<span class="muted small">No waste logged yet.</span>'}</div>
+          <div class="chip-row">${wasteByReason.map(w => `<span class="chip">${escapeHtml(w.reason_code)}: ${Number(w.total_qty).toFixed(1)} (${Number(w.entries)})</span>`).join('') || '<span class="muted small">No waste logged yet.</span>'}</div>
         </div>
         <div class="card">
           <h4>Ingredients (BAR vs BACKROOM)</h4>
           <div class="held-list">${ings.map(i => {
             const isLow = Number(i.stock_qty) <= Number(i.reorder_level);
-            return `<div class="held-card"><div><strong>${i.name}</strong> <span class="station-tag">${i.location}</span> ${isLow ? '<span class="status-badge voided">LOW</span>' : ''}<div class="muted small">${Number(i.stock_qty).toFixed(1)} ${i.unit} (reorder ≤ ${i.reorder_level})</div></div><button type="button" class="btn primary" data-restock="${i.id}" ${canStockAdjust ? '' : 'disabled'}>+ Restock</button></div>`;
+            return `<div class="held-card"><div><strong>${escapeHtml(i.name)}</strong> <span class="station-tag">${escapeHtml(i.location)}</span> ${isLow ? '<span class="status-badge voided">LOW</span>' : ''}<div class="muted small">${Number(i.stock_qty).toFixed(1)} ${escapeHtml(i.unit)} (reorder ≤ ${Number(i.reorder_level)})</div></div><button type="button" class="btn primary" data-restock="${Number(i.id)}" ${canStockAdjust ? '' : 'disabled'}>+ Restock</button></div>`;
           }).join('')}</div>
         </div>
         <form id="recipeForm" class="card">
           <h4>Link Product BOM Recipe</h4>
           <div class="grid-2">
-            <select name="product_id" ${canStockAdjust ? '' : 'disabled'}>${state.products.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}</select>
-            <select name="ingredient_id" ${canStockAdjust ? '' : 'disabled'}>${ings.map(i => `<option value="${i.id}">${i.name} (${i.unit})</option>`).join('')}</select>
+            <select name="product_id" ${canStockAdjust ? '' : 'disabled'}>${state.products.map(p => `<option value="${Number(p.id)}">${escapeHtml(p.name)}</option>`).join('')}</select>
+            <select name="ingredient_id" ${canStockAdjust ? '' : 'disabled'}>${ings.map(i => `<option value="${Number(i.id)}">${escapeHtml(i.name)} (${escapeHtml(i.unit)})</option>`).join('')}</select>
             <input name="qty_per_unit" type="number" step="0.1" min="0.1" placeholder="Qty per drink (ml/g/unit)" ${canStockAdjust ? '' : 'disabled'} required />
-            <input name="manager_pin" type="password" placeholder="Manager PIN (1234)" ${canStockAdjust ? '' : 'disabled'} required />
+            <input name="manager_pin" type="password" placeholder="Manager PIN" ${canStockAdjust ? '' : 'disabled'} required />
           </div>
           <button type="submit" class="btn warm" ${canStockAdjust ? '' : 'disabled'}>Save Product Recipe</button>
         </form>
         <form id="modRecipeForm" class="card">
           <h4>Link Modifier BOM Recipe (Shots / Alt Milk)</h4>
           <div class="grid-2">
-            <select name="modifier_option_id" ${canStockAdjust ? '' : 'disabled'}>${allOpts.map(o => `<option value="${o.id}">${o.name}</option>`).join('')}</select>
-            <select name="ingredient_id" ${canStockAdjust ? '' : 'disabled'}>${ings.map(i => `<option value="${i.id}">${i.name} (${i.unit})</option>`).join('')}</select>
+            <select name="modifier_option_id" ${canStockAdjust ? '' : 'disabled'}>${allOpts.map(o => `<option value="${Number(o.id)}">${escapeHtml(o.name)}</option>`).join('')}</select>
+            <select name="ingredient_id" ${canStockAdjust ? '' : 'disabled'}>${ings.map(i => `<option value="${Number(i.id)}">${escapeHtml(i.name)} (${escapeHtml(i.unit)})</option>`).join('')}</select>
             <input name="qty_per_unit" type="number" step="0.1" min="0.1" placeholder="Qty per modifier (ml/g/unit)" ${canStockAdjust ? '' : 'disabled'} required />
-            <input name="manager_pin" type="password" placeholder="Manager PIN (1234)" ${canStockAdjust ? '' : 'disabled'} required />
+            <input name="manager_pin" type="password" placeholder="Manager PIN" ${canStockAdjust ? '' : 'disabled'} required />
           </div>
           <button type="submit" class="btn warm" ${canStockAdjust ? '' : 'disabled'}>Save Modifier Recipe</button>
         </form>
@@ -896,22 +1008,24 @@
           <h4>New Prep Batch (Cold Brew / Syrup)</h4>
           <div class="grid-2">
             <input name="name" placeholder="Batch name (e.g. Cold Brew Tower)" required />
+            <select name="ingredient_id"><option value="">Optional linked ingredient</option>${ings.map(i => `<option value="${Number(i.id)}">${escapeHtml(i.name)} (${escapeHtml(i.unit)})</option>`).join('')}</select>
             <input name="target_qty" type="number" min="1" placeholder="Batch volume (ml/g/unit)" required />
             <select name="unit"><option value="ml">ml</option><option value="g">g</option><option value="unit">unit</option></select>
-            <button type="submit" class="btn primary">Start Batch</button>
           </div>
-          <div class="held-list">${batches.map(b => `<div class="held-card"><div><strong>${b.batch_code}</strong> · ${b.name} <span class="status-badge completed">${b.status}</span><div class="muted small">${b.remaining_qty} / ${b.target_qty} ${b.unit}</div></div></div>`).join('')}</div>
+          <button type="submit" class="btn primary">Start Batch</button>
+          <div class="held-list">${batches.map(b => `<div class="held-card"><div><strong>${escapeHtml(b.batch_code)}</strong> · ${escapeHtml(b.name)} <span class="status-badge ${b.status === 'ACTIVE' ? 'completed' : 'voided'}">${escapeHtml(b.status)}</span><div class="muted small">${Number(b.remaining_qty)} / ${Number(b.target_qty)} ${escapeHtml(b.unit)}${b.ingredient_name ? ` · ${escapeHtml(b.ingredient_name)}` : ''}</div></div>${b.status === 'ACTIVE' ? `<div class="row-actions"><button type="button" class="btn subtle" data-batch-status="DEPLETED" data-batch-id="${Number(b.id)}">Deplete</button><button type="button" class="btn danger" data-batch-status="EXPIRED" data-batch-id="${Number(b.id)}">Expire</button></div>` : ''}</div>`).join('')}</div>
         </form>
         <form id="wasteForm" class="card">
           <h4>Log Waste / Spoilage</h4>
           <div class="grid-2">
-            <select name="reason_code">${(data.wasteReasonCodes || ['SPILL', 'REMAKE', 'EXPIRED', 'DAMAGED', 'OTHER']).map(r => `<option value="${r}">${r}</option>`).join('')}</select>
-            <select name="ingredient_id"><option value="">No ingredient stock deduction</option>${ings.map(i => `<option value="${i.id}">${i.name} (${i.unit})</option>`).join('')}</select>
+            <select name="reason_code">${(data.wasteReasonCodes || ['SPILL', 'REMAKE', 'EXPIRED', 'DAMAGED', 'OTHER']).map(r => `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join('')}</select>
+            <select name="ingredient_id"><option value="">No ingredient stock deduction</option>${ings.map(i => `<option value="${Number(i.id)}">${escapeHtml(i.name)} (${escapeHtml(i.unit)})</option>`).join('')}</select>
+            <select name="product_id"><option value="">Optional product</option>${state.products.map(p => `<option value="${Number(p.id)}">${escapeHtml(p.name)}</option>`).join('')}</select>
             <input name="quantity" type="number" step="0.1" min="0.1" placeholder="Quantity" required />
             <input name="note" placeholder="Note (e.g. spilled oat latte)" />
           </div>
           <button type="submit" class="btn danger">Record Waste</button>
-          <div class="held-list">${waste.map(w => `<div class="held-card"><div><strong>${w.reason_code}</strong> · ${w.quantity} ${w.unit}${w.ingredient_name ? ` (${w.ingredient_name})` : ''}<div class="muted small">${w.note || ''} · ${w.created_at}</div></div></div>`).join('')}</div>
+          <div class="held-list">${waste.map(w => `<div class="held-card"><div><strong>${escapeHtml(w.reason_code)}</strong> · ${Number(w.quantity)} ${escapeHtml(w.unit)}${w.ingredient_name ? ` (${escapeHtml(w.ingredient_name)})` : ''}${w.product_name ? ` · ${escapeHtml(w.product_name)}` : ''}<div class="muted small">${escapeHtml(w.note || '')} · ${escapeHtml(w.created_at)}</div></div></div>`).join('')}</div>
         </form>
       `;
 
@@ -919,32 +1033,45 @@
         const delta = Number(prompt('Add stock quantity (ml / g / unit):', '500') || 0);
         if (!delta) return;
         const r = await fetch(`/api/inventory/ingredients/${btn.dataset.restock}/restock`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ qty_delta: delta }) });
-        if (!r.ok) return setStatus((await r.json()).error, true);
-        await loadAllData(); await openInventoryModal();
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return setModalFeedback(el.inventoryFeedback, d.error || 'Restock failed.', true);
+        await loadAllData(); await openInventoryModal(false); setModalFeedback(el.inventoryFeedback, 'Ingredient stock updated.');
+      }));
+      el.inventoryContent.querySelectorAll('[data-batch-status]').forEach(btn => btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.batchId);
+        const status = btn.dataset.batchStatus;
+        const r = await fetch(`/api/inventory/batches/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ status }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return setModalFeedback(el.inventoryFeedback, d.error || 'Could not update batch.', true);
+        await openInventoryModal(false); setModalFeedback(el.inventoryFeedback, `Batch marked ${status}.`);
       }));
       document.getElementById('recipeForm')?.addEventListener('submit', async (e) => {
         e.preventDefault(); const fd = new FormData(e.target);
         const r = await fetch('/api/inventory/recipes', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ product_id: Number(fd.get('product_id')), ingredient_id: Number(fd.get('ingredient_id')), qty_per_unit: Number(fd.get('qty_per_unit')), manager_pin: fd.get('manager_pin') }) });
-        if (!r.ok) return setStatus((await r.json()).error, true);
-        await loadAllData(); await openInventoryModal(); setStatus('Product BOM saved.');
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return setModalFeedback(el.inventoryFeedback, d.error || 'Could not save recipe.', true);
+        await loadAllData(); await openInventoryModal(false); setModalFeedback(el.inventoryFeedback, 'Product BOM saved.');
       });
       document.getElementById('modRecipeForm')?.addEventListener('submit', async (e) => {
         e.preventDefault(); const fd = new FormData(e.target);
         const r = await fetch('/api/inventory/modifier-recipes', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ modifier_option_id: Number(fd.get('modifier_option_id')), ingredient_id: Number(fd.get('ingredient_id')), qty_per_unit: Number(fd.get('qty_per_unit')), manager_pin: fd.get('manager_pin') }) });
-        if (!r.ok) return setStatus((await r.json()).error, true);
-        await loadAllData(); await openInventoryModal(); setStatus('Modifier BOM saved.');
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return setModalFeedback(el.inventoryFeedback, d.error || 'Could not save modifier recipe.', true);
+        await loadAllData(); await openInventoryModal(false); setModalFeedback(el.inventoryFeedback, 'Modifier BOM saved.');
       });
       document.getElementById('batchForm')?.addEventListener('submit', async (e) => {
         e.preventDefault(); const fd = new FormData(e.target);
-        const r = await fetch('/api/inventory/batches', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ name: fd.get('name'), target_qty: Number(fd.get('target_qty')), unit: fd.get('unit') }) });
-        if (!r.ok) return setStatus((await r.json()).error, true);
-        await openInventoryModal();
+        const r = await fetch('/api/inventory/batches', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ name: fd.get('name'), ingredient_id: fd.get('ingredient_id') || null, target_qty: Number(fd.get('target_qty')), unit: fd.get('unit') }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return setModalFeedback(el.inventoryFeedback, d.error || 'Could not start batch.', true);
+        await openInventoryModal(false); setModalFeedback(el.inventoryFeedback, 'Prep batch started.');
       });
       document.getElementById('wasteForm')?.addEventListener('submit', async (e) => {
         e.preventDefault(); const fd = new FormData(e.target);
-        const r = await fetch('/api/inventory/waste', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ reason_code: fd.get('reason_code'), ingredient_id: fd.get('ingredient_id') || null, quantity: Number(fd.get('quantity')), note: fd.get('note') }) });
-        if (!r.ok) return setStatus((await r.json()).error, true);
-        await loadAllData(); await openInventoryModal();
+        const r = await fetch('/api/inventory/waste', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ reason_code: fd.get('reason_code'), ingredient_id: fd.get('ingredient_id') || null, product_id: fd.get('product_id') || null, quantity: Number(fd.get('quantity')), note: fd.get('note') }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return setModalFeedback(el.inventoryFeedback, d.error || 'Could not log waste.', true);
+        await loadAllData(); await openInventoryModal(false); setModalFeedback(el.inventoryFeedback, 'Waste entry recorded.');
       });
       el.inventoryModal.classList.remove('hidden');
     }
@@ -960,19 +1087,23 @@
       setStatus(`${kind === 'TAB' ? 'Tab saved' : 'Order held'}: ${data.order.label}`); resetOrderState();
     }
 
-    async function openHeldModal() {
+    async function openHeldModal(resetFeedback = true) {
       if (!state.token) return applyLoginGate(false);
       if (!hasPerm('register')) return setStatus('Missing permission: register.', true);
-      const orders = (await (await fetch('/api/orders/held', { headers: { Authorization: `Bearer ${state.token}` } })).json()).orders || [];
+      if (resetFeedback) setModalFeedback(el.heldFeedback, '');
+      const res = await fetch('/api/orders/held', { headers: { Authorization: `Bearer ${state.token}` } });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return setStatus(data.error || 'Could not load held orders.', true);
+      const orders = data.orders || [];
       const allOpts = state.modifierGroups.flatMap(g => g.options);
-      el.heldList.innerHTML = orders.length ? orders.map(o => `<div class="held-card"><div><strong>${o.label}</strong> <span class="station-tag">${o.kind}</span><div class="muted small">${o.order_type}${o.table_label ? ` · ${o.table_label}` : ''} · ${o.currency_code || 'USD'}</div></div><div class="row-actions"><button type="button" class="btn primary" data-resume="${o.id}">Resume</button><button type="button" class="btn subtle" data-delete="${o.id}">Delete</button></div></div>`).join('') : '<div class="empty">No held orders or open tabs.</div>';
+      el.heldList.innerHTML = orders.length ? orders.map(o => `<div class="held-card"><div><strong>${escapeHtml(o.label)}</strong> <span class="station-tag">${escapeHtml(o.kind)}</span><div class="muted small">${escapeHtml(o.order_type)}${o.table_label ? ` · ${escapeHtml(o.table_label)}` : ''} · ${escapeHtml(o.currency_code || 'USD')}</div></div><div class="row-actions"><button type="button" class="btn primary" data-resume="${Number(o.id)}">Resume</button><button type="button" class="btn subtle" data-delete="${Number(o.id)}">Delete</button></div></div>`).join('') : '<div class="empty">No held orders or open tabs.</div>';
       el.heldList.querySelectorAll('[data-resume]').forEach(btn => btn.addEventListener('click', () => {
         const order = orders.find(x => x.id === Number(btn.dataset.resume));
         if (!order) return;
         state.cart = (order.payload?.items || []).map(raw => {
           const prod = state.products.find(p => p.id === raw.product_id); if (!prod) return null;
           const mods = allOpts.filter(o => (raw.modifier_option_ids || []).includes(o.id));
-          return { sig: `${prod.id}:${mods.map(m => m.id).join(',')}`, product: prod, quantity: Number(raw.quantity || 1), modifiers: mods, modDeltaPerUnit: mods.reduce((s, m) => s + Number(m.price_delta_usd_cents || 0), 0) };
+          return { sig: buildCartSig(prod.id, mods.map(m => m.id)), product: prod, quantity: Number(raw.quantity || 1), modifiers: mods, modDeltaPerUnit: mods.reduce((s, m) => s + Number(m.price_delta_usd_cents || 0), 0) };
         }).filter(Boolean);
         state.orderType = order.order_type || 'TAKEAWAY'; state.tableLabel = order.table_label || ''; state.reusableCup = Boolean(order.reusable_cup); state.activeHeldId = order.id; state.activeHeldLabel = order.label;
         el.tableLabelInput.value = state.tableLabel; el.tableLabelInput.classList.toggle('hidden', state.orderType !== 'DINE_IN');
@@ -980,13 +1111,19 @@
         el.reusableCupCheckbox.checked = state.reusableCup; el.holdLabelInput.value = order.label;
         renderCart(); syncCustomerDisplay(); el.heldModal.classList.add('hidden');
       }));
-      el.heldList.querySelectorAll('[data-delete]').forEach(btn => btn.addEventListener('click', async () => { await fetch(`/api/orders/held/${btn.dataset.delete}`, { method: 'DELETE', headers: { Authorization: `Bearer ${state.token}` } }); openHeldModal(); }));
+      el.heldList.querySelectorAll('[data-delete]').forEach(btn => btn.addEventListener('click', async () => {
+        const r = await fetch(`/api/orders/held/${btn.dataset.delete}`, { method: 'DELETE', headers: { Authorization: `Bearer ${state.token}` } });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return setModalFeedback(el.heldFeedback, d.error || 'Could not delete held order.', true);
+        await openHeldModal(false); setModalFeedback(el.heldFeedback, 'Removed held order.');
+      }));
       el.heldModal.classList.remove('hidden');
     }
 
-    async function openReceiptsModal(filters = null) {
+    async function openReceiptsModal(filters = null, resetFeedback = true) {
       if (!state.token) return applyLoginGate(false);
       if (!hasPerm('receipts')) return setStatus('Missing permission: receipts.', true);
+      if (resetFeedback) setModalFeedback(el.receiptsFeedback, '');
 
       const dateEl = document.getElementById('receiptDateFilter');
       const statusEl = document.getElementById('receiptStatusFilter');
@@ -1007,9 +1144,11 @@
       if (methodVal && methodVal !== 'ALL') params.set('payment_method', methodVal);
 
       const qs = params.toString();
-      const data = await (await fetch(`/api/receipts${qs ? `?${qs}` : ''}`, {
+      const res = await fetch(`/api/receipts${qs ? `?${qs}` : ''}`, {
         headers: { Authorization: `Bearer ${state.token}` }
-      })).json();
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return setStatus(data.error || 'Could not load receipts.', true);
 
       const receipts = data.receipts || [];
       const reasons = data.voidReasonCodes || ['CUSTOMER_CHANGED_MIND', 'OTHER'];
@@ -1017,65 +1156,70 @@
       if (methodEl && Array.isArray(data.paymentMethods) && data.paymentMethods.length) {
         const current = methodEl.value || 'ALL';
         methodEl.innerHTML = `<option value="ALL">All Methods</option>` +
-          data.paymentMethods.map(m => `<option value="${m}" ${current === m ? 'selected' : ''}>${m}</option>`).join('');
+          data.paymentMethods.map(m => `<option value="${escapeHtml(m)}" ${current === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('');
       }
 
-      el.receiptsList.innerHTML = receipts.length ? receipts.map(r => `
+      el.receiptsList.innerHTML = receipts.length ? receipts.map(r => {
+        const curCode = String(r.currency_code || 'USD').toUpperCase();
+        const fxSnap = r.fx_rate_per_usd_unit ? { symbol: r.fx_symbol, decimals: r.fx_decimals, rate_per_usd_unit: r.fx_rate_per_usd_unit, cash_rounding_step: r.fx_cash_rounding_step } : null;
+        const fxTotal = curCode !== 'USD' ? ` (${formatMoneyByCode(r.total_usd_cents, curCode, fxSnap)})` : '';
+        return `
         <div class="held-card">
           <div>
-            <strong>${r.receipt_number}</strong>
-            <span class="status-badge ${r.status.toLowerCase()}">${r.status}</span>
-            <span class="status-badge ${r.payment_status === 'PAID' ? 'completed' : 'voided'}">${r.payment_status || 'PAID'}</span>
-            <div class="muted small">${r.currency_code || 'USD'} · ${formatUsd(r.total_usd_cents)} · Tip ${formatUsd(r.tip_usd_cents || 0)} · ${r.created_at}</div>
+            <strong>${escapeHtml(r.receipt_number)}</strong>
+            <span class="status-badge ${escapeHtml(String(r.status || 'COMPLETED').toLowerCase())}">${escapeHtml(r.status)}</span>
+            <span class="status-badge ${r.payment_status === 'PAID' ? 'completed' : 'voided'}">${escapeHtml(r.payment_status || 'PAID')}</span>
+            <div class="muted small">${escapeHtml(curCode)} · ${escapeHtml(formatUsd(r.total_usd_cents))}${escapeHtml(fxTotal)} · Tip ${escapeHtml(formatUsd(r.tip_usd_cents || 0))} · ${escapeHtml(r.created_at)}</div>
           </div>
           <div class="row-actions">
-            ${r.payment_status === 'PENDING_VERIFICATION' && r.status === 'COMPLETED' ? `<button type="button" class="btn warm" data-verify="${r.id}">Verify</button>` : ''}
+            ${r.payment_status === 'PENDING_VERIFICATION' && r.status === 'COMPLETED' ? `<button type="button" class="btn warm" data-verify="${Number(r.id)}">Verify</button>` : ''}
             <a class="btn subtle" href="/receipt.html?r=${encodeURIComponent(r.receipt_number)}" target="_blank">Print</a>
-            ${r.status === 'COMPLETED' ? `<button type="button" class="btn danger" data-void="${r.id}">Void</button>` : ''}
+            ${r.status === 'COMPLETED' ? `<button type="button" class="btn danger" data-void="${Number(r.id)}">Void</button>` : ''}
           </div>
         </div>
-      `).join('') : '<div class="empty">No receipts match these filters.</div>';
+      `;
+      }).join('') : '<div class="empty">No receipts match these filters.</div>';
 
       el.receiptsList.querySelectorAll('[data-verify]').forEach(btn => btn.addEventListener('click', async () => {
-        await fetch(`/api/sales/${btn.dataset.verify}/verify-payment`, { method: 'PATCH', headers: { Authorization: `Bearer ${state.token}` } });
-        openReceiptsModal();
+        const r = await fetch(`/api/sales/${btn.dataset.verify}/verify-payment`, { method: 'PATCH', headers: { Authorization: `Bearer ${state.token}` } });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return setModalFeedback(el.receiptsFeedback, d.error || 'Verify failed.', true);
+        await openReceiptsModal(null, false); setModalFeedback(el.receiptsFeedback, 'Payment verified.');
       }));
 
       el.receiptsList.querySelectorAll('[data-void]').forEach(btn => btn.addEventListener('click', async () => {
         const reasonCode = prompt(`Void reason code:\n${reasons.join(', ')}`, reasons[0]); if (!reasonCode) return;
-        const pin = prompt('Manager PIN (default 1234):', '1234'); if (!pin) return;
+        const pin = prompt('Manager PIN:'); if (!pin) return;
         const note = prompt('Optional note:', '') || '';
         const voidRes = await fetch(`/api/sales/${btn.dataset.void}/void`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
           body: JSON.stringify({ reason_code: reasonCode.trim(), note, manager_pin: pin })
         });
-        const voidData = await voidRes.json();
-        if (!voidRes.ok) return setStatus(voidData.error || 'Void failed.', true);
+        const voidData = await voidRes.json().catch(() => ({}));
+        if (!voidRes.ok) return setModalFeedback(el.receiptsFeedback, voidData.error || 'Void failed.', true);
         await loadAllData();
-        await openReceiptsModal();
-        setStatus(`Voided ${voidData.sale.receipt_number}.`);
+        await openReceiptsModal(null, false);
+        setModalFeedback(el.receiptsFeedback, `Voided ${voidData.sale.receipt_number}.`);
       }));
-
-      document.getElementById('applyReceiptFiltersBtn')?.addEventListener('click', () => openReceiptsModal(), { once: true });
-      document.getElementById('resetReceiptFiltersBtn')?.addEventListener('click', () => openReceiptsModal({ date: '', status: 'ALL', payment_method: 'ALL' }), { once: true });
 
       el.receiptsModal.classList.remove('hidden');
     }
 
-    async function openShiftsModal() {
+    async function openShiftsModal(resetFeedback = true) {
       if (!state.token) return applyLoginGate(false);
       if (!hasPerm('shift')) return setStatus('Missing permission: shift.', true);
+      if (resetFeedback) setModalFeedback(el.shiftsFeedback, '');
       const canCashDrawer = hasPerm('cash_drawer');
       const res = await fetch('/api/shifts', { headers: { Authorization: `Bearer ${state.token}` } });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) return setStatus(data.error || 'Could not load shifts.', true);
       const current = data.current, history = data.shifts || [];
-      const curOptions = state.currencies.map(c => `<option value="${c.code}" ${c.code === state.currencyCode ? 'selected' : ''}>${c.code} (${c.symbol})</option>`).join('');
+      const curOptions = state.currencies.map(c => `<option value="${escapeHtml(c.code)}" ${c.code === state.currencyCode ? 'selected' : ''}>${escapeHtml(c.code)} (${escapeHtml(c.symbol)})</option>`).join('');
       let html = !current
         ? `<form id="openShiftForm" class="card"><h3>Open New Shift</h3><div class="grid-2"><label class="field"><span>Opening Float (USD cents)</span><input name="opening_float_usd_cents" type="number" min="0" value="10000" required /></label><label class="field"><span>Shift Currency</span><select name="currency_code">${curOptions}</select></label><button type="submit" class="btn primary">Open Shift</button></div></form>`
-        : `<div class="card"><h3>Active Shift: ${current.shift_code} (${current.currency_code || 'USD'})</h3><div class="shift-metrics"><div><span>Float</span><strong>${formatShiftMoney(current.opening_float_usd_cents)}</strong></div><div><span>Cash</span><strong>${formatShiftMoney(current.cash_paid_usd_cents)}</strong></div><div><span>Tips</span><strong>${formatShiftMoney(current.tips_usd_cents)}</strong></div><div><span>Drops/Outs</span><strong>-${formatShiftMoney((current.cash_drops_usd_cents || 0) + (current.paid_outs_usd_cents || 0))}</strong></div><div><span>Voids</span><strong>${current.voided_count}</strong></div></div><form id="cashEventForm" class="grid-2"><select name="event_type" ${canCashDrawer ? '' : 'disabled'}><option value="DROP">Cash Drop</option><option value="PAID_OUT">Paid-Out</option></select><input name="amount_usd_cents" type="number" min="1" ${canCashDrawer ? '' : 'disabled'} required /><input name="reason" placeholder="Reason" ${canCashDrawer ? '' : 'disabled'} /><button type="submit" class="btn warm" ${canCashDrawer ? '' : 'disabled'}>Record</button></form><form id="closeShiftForm" class="card"><h4>Blind Close Shift</h4><div class="grid-2"><input name="counted_cash_usd_cents" type="number" min="0" required /><input name="manager_pin" type="password" placeholder="PIN (1234)" required /><input name="variance_note" placeholder="Variance note" /><button type="submit" class="btn danger">Close Shift</button></div></form></div>`;
-      html += `<div class="held-list"><h4>Recent Shifts</h4>${history.map(s => `<div class="held-card"><div><strong>${s.shift_code}</strong> <span class="station-tag">${s.currency_code || 'USD'}</span> <span class="status-badge ${s.status === 'OPEN' ? 'completed' : 'voided'}">${s.status}</span><div class="muted small">Sales ${formatUsd(s.completed_sales_usd_cents)} · Tips ${formatUsd(s.tips_usd_cents || 0)}</div></div></div>`).join('')}</div>`;
+        : `<div class="card"><h3>Active Shift: ${escapeHtml(current.shift_code)} (${escapeHtml(current.currency_code || 'USD')})</h3><div class="shift-metrics"><div><span>Float</span><strong>${escapeHtml(formatShiftMoney(current.opening_float_usd_cents))}</strong></div><div><span>Cash</span><strong>${escapeHtml(formatShiftMoney(current.cash_paid_usd_cents))}</strong></div><div><span>Tips</span><strong>${escapeHtml(formatShiftMoney(current.tips_usd_cents))}</strong></div><div><span>Drops/Outs</span><strong>-${escapeHtml(formatShiftMoney((current.cash_drops_usd_cents || 0) + (current.paid_outs_usd_cents || 0)))}</strong></div><div><span>Voids</span><strong>${Number(current.voided_count)}</strong></div></div><form id="cashEventForm" class="grid-2"><select name="event_type" ${canCashDrawer ? '' : 'disabled'}><option value="DROP">Cash Drop</option><option value="PAID_OUT">Paid-Out</option></select><input name="amount_usd_cents" type="number" min="1" placeholder="Amount (USD cents)" ${canCashDrawer ? '' : 'disabled'} required /><input name="reason" placeholder="Reason" ${canCashDrawer ? '' : 'disabled'} /><button type="submit" class="btn warm" ${canCashDrawer ? '' : 'disabled'}>Record</button></form><form id="closeShiftForm" class="card"><h4>Blind Close Shift</h4><div class="grid-2"><input name="counted_cash_usd_cents" type="number" min="0" placeholder="Counted Cash (USD cents)" required /><input name="manager_pin" type="password" placeholder="Manager PIN" required /><input name="variance_note" placeholder="Variance note" /><button type="submit" class="btn danger">Close Shift</button></div></form></div>`;
+      html += `<div class="held-list"><h4>Recent Shifts</h4>${history.map(s => `<div class="held-card"><div><strong>${escapeHtml(s.shift_code)}</strong> <span class="station-tag">${escapeHtml(s.currency_code || 'USD')}</span> <span class="status-badge ${s.status === 'OPEN' ? 'completed' : 'voided'}">${escapeHtml(s.status)}</span><div class="muted small">Sales ${escapeHtml(formatMoneyByCode(s.completed_sales_usd_cents, s.currency_code))} · Tips ${escapeHtml(formatMoneyByCode(s.tips_usd_cents || 0, s.currency_code))}</div></div></div>`).join('')}</div>`;
       el.shiftPanelContent.innerHTML = html;
       document.getElementById('openShiftForm')?.addEventListener('submit', async (e) => {
         e.preventDefault();
@@ -1086,20 +1230,35 @@
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
           body: JSON.stringify({ opening_float_usd_cents: Number(fd.get('opening_float_usd_cents')), currency_code: curCode })
         });
-        if (!r.ok) return setStatus((await r.json()).error, true);
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return setModalFeedback(el.shiftsFeedback, d.error || 'Could not open shift.', true);
         state.currencyCode = curCode;
         localStorage.setItem('pos_currency', curCode);
         await loadAllData();
-        await openShiftsModal();
+        await openShiftsModal(false);
+        setModalFeedback(el.shiftsFeedback, `Opened shift ${d.shift.shift_code}.`);
       });
-      document.getElementById('cashEventForm')?.addEventListener('submit', async (e) => { e.preventDefault(); const fd = new FormData(e.target); const r = await fetch('/api/shifts/cash-event', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ event_type: fd.get('event_type'), amount_usd_cents: Number(fd.get('amount_usd_cents')), reason: fd.get('reason') }) }); if (!r.ok) return setStatus((await r.json()).error, true); await loadAllData(); await openShiftsModal(); });
-      document.getElementById('closeShiftForm')?.addEventListener('submit', async (e) => { e.preventDefault(); const fd = new FormData(e.target); const r = await fetch('/api/shifts/close', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ counted_cash_usd_cents: Number(fd.get('counted_cash_usd_cents')), manager_pin: fd.get('manager_pin'), variance_note: fd.get('variance_note') }) }); const d = await r.json(); if (!r.ok) return setStatus(d.error, true); await loadAllData(); await openShiftsModal(); setStatus(`Closed ${d.shift.shift_code}.`); });
+      document.getElementById('cashEventForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault(); const fd = new FormData(e.target);
+        const r = await fetch('/api/shifts/cash-event', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ event_type: fd.get('event_type'), amount_usd_cents: Number(fd.get('amount_usd_cents')), reason: fd.get('reason') }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return setModalFeedback(el.shiftsFeedback, d.error || 'Could not record cash event.', true);
+        await loadAllData(); await openShiftsModal(false); setModalFeedback(el.shiftsFeedback, 'Cash event recorded.');
+      });
+      document.getElementById('closeShiftForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault(); const fd = new FormData(e.target);
+        const r = await fetch('/api/shifts/close', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ counted_cash_usd_cents: Number(fd.get('counted_cash_usd_cents')), manager_pin: fd.get('manager_pin'), variance_note: fd.get('variance_note') }) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) return setModalFeedback(el.shiftsFeedback, d.error || 'Could not close shift.', true);
+        await loadAllData(); await openShiftsModal(false); setModalFeedback(el.shiftsFeedback, `Closed ${d.shift.shift_code}.`);
+      });
       el.shiftsModal.classList.remove('hidden');
     }
 
     async function loadAllData() {
+      const authHeaders = state.token ? { Authorization: `Bearer ${state.token}` } : {};
       const [healthData, fxData, prodData, modData] = await Promise.all([
-        fetch('/api/health').then(r => r.json()), fetch('/api/currencies').then(r => r.json()),
+        fetch('/api/health', { headers: authHeaders }).then(r => r.json()), fetch('/api/currencies').then(r => r.json()),
         fetch('/api/products').then(r => r.json()), fetch('/api/modifiers').then(r => r.json())
       ]);
       state.openShift = healthData.openShift || null; state.voidReasonCodes = healthData.voidReasonCodes || []; state.shopDate = healthData.date || '';
@@ -1122,6 +1281,7 @@
       if (!state.token) return applyLoginGate(false);
       if (!hasPerm('register')) return setStatus('Missing permission: register.', true);
       if (!state.cart.length) return setStatus('Add items first.', true);
+      setModalFeedback(el.paymentFeedback, '');
       state.tenders = [{ method: 'CASH', amount_usd_cents: Math.max(1, getTotalCents()), reference_code: '', verified: true }];
       renderTenderRows(); el.paymentModal.classList.remove('hidden');
     });
@@ -1134,12 +1294,15 @@
     el.confirmSaleBtn.addEventListener('click', async () => {
       const effectiveCur = getShiftCurrency().code;
       const res = await fetch('/api/sales', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ currency_code: effectiveCur, order_type: state.orderType, table_label: state.tableLabel, reusable_cup: state.reusableCup, tip_usd_cents: getTipCents(), payments: state.tenders, held_order_id: state.activeHeldId, items: state.cart.map(l => ({ product_id: l.product.id, quantity: l.quantity, modifier_option_ids: l.modifiers.map(m => m.id) })) }) });
-      const data = await res.json();
-      if (!res.ok) return setStatus(data.error || 'Checkout failed.', true);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) return setModalFeedback(el.paymentFeedback, data.error || 'Checkout failed.', true);
       el.paymentModal.classList.add('hidden');
       const receipt = data.sale; resetOrderState(); await loadAllData(); syncCustomerDisplay(receipt);
       setStatus(`Receipt ${receipt.receipt_number} (${receipt.currency_code} · ${receipt.payment_status}) · ${formatShiftMoney(receipt.total_usd_cents)}`);
     });
+
+    document.getElementById('applyReceiptFiltersBtn')?.addEventListener('click', () => openReceiptsModal());
+    document.getElementById('resetReceiptFiltersBtn')?.addEventListener('click', () => openReceiptsModal({ date: '', status: 'ALL', payment_method: 'ALL' }));
 
     document.querySelectorAll('.tip-chip').forEach(btn => btn.addEventListener('click', () => { state.customTipCents = null; el.customTipCents.value = ''; state.tipPct = Number(btn.dataset.tipPct); document.querySelectorAll('.tip-chip').forEach(c => c.classList.toggle('active', c === btn)); renderCart(); syncCustomerDisplay(); }));
     el.customTipCents.addEventListener('input', () => { state.customTipCents = el.customTipCents.value; document.querySelectorAll('.tip-chip').forEach(c => c.classList.remove('active')); renderCart(); syncCustomerDisplay(); });
@@ -1148,6 +1311,9 @@
     el.closeReportsBtn.addEventListener('click', () => el.reportsModal.classList.add('hidden'));
     el.closeUsersBtn.addEventListener('click', () => el.usersModal.classList.add('hidden'));
     el.closeSettingsBtn.addEventListener('click', () => el.settingsModal.classList.add('hidden'));
+    el.closeChangePasswordBtn.addEventListener('click', () => {
+      if (!state.user?.must_change_password) el.changePasswordModal.classList.add('hidden');
+    });
     el.closeInventoryBtn.addEventListener('click', () => el.inventoryModal.classList.add('hidden'));
     el.closeHeldBtn.addEventListener('click', () => el.heldModal.classList.add('hidden')); el.closeReceiptsBtn.addEventListener('click', () => el.receiptsModal.classList.add('hidden')); el.closeShiftsBtn.addEventListener('click', () => el.shiftsModal.classList.add('hidden'));
     document.querySelectorAll('.seg-btn').forEach(btn => btn.addEventListener('click', () => { state.orderType = btn.dataset.orderType; document.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b === btn)); el.tableLabelInput.classList.toggle('hidden', state.orderType !== 'DINE_IN'); syncCustomerDisplay(); }));
@@ -1169,16 +1335,43 @@
       else if (a === 'open-customer') window.open('/customer.html', 'pos_customer', 'width=960,height=680');
       else if (a === 'open-kds') window.open('/kds.html', 'pos_kds', 'width=1200,height=780');
       else if (a === 'clear-cart') resetOrderState();
+      else if (a === 'open-change-password') openChangePasswordModal(false);
       else if (a === 'open-login') applyLoginGate(true);
-      else if (a === 'logout') { state.token = ''; state.user = null; localStorage.removeItem('pos_token'); localStorage.removeItem('pos_user'); renderSessionAndShift(); applyLoginGate(false); setStatus('Signed out.'); }
+      else if (a === 'logout') {
+        const oldToken = state.token;
+        if (oldToken) {
+          fetch('/api/auth/logout', { method: 'POST', headers: { Authorization: `Bearer ${oldToken}` } }).catch(() => {});
+        }
+        state.token = ''; state.user = null; localStorage.removeItem('pos_token'); localStorage.removeItem('pos_user'); renderSessionAndShift(); applyLoginGate(false); setStatus('Signed out.');
+      }
       else if (a === 'toggle-product-form') el.addProductForm.classList.toggle('hidden');
       else if (a === 'refresh-data') { await loadAllData(); setStatus('Refreshed.'); }
     }));
     el.settingsForm.addEventListener('submit', async (e) => {
       e.preventDefault(); const fd = new FormData(el.settingsForm);
       const r = await fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify(Object.fromEntries(fd.entries())) });
-      const d = await r.json(); if (!r.ok) return setStatus(d.error, true);
+      const d = await r.json().catch(() => ({})); if (!r.ok) return setModalFeedback(el.settingsFeedback, d.error || 'Settings update failed.', true);
       el.settingsModal.classList.add('hidden'); await loadAllData(); setStatus('Settings updated.');
+    });
+    el.changePasswordForm.addEventListener('submit', async (e) => {
+      e.preventDefault(); const fd = new FormData(el.changePasswordForm);
+      const newPw = String(fd.get('new_password') || '');
+      const confirmPw = String(fd.get('confirm_password') || '');
+      if (newPw !== confirmPw) return setModalFeedback(el.changePasswordFeedback, 'New password and confirmation do not match.', true);
+      const r = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` },
+        body: JSON.stringify({ current_password: fd.get('current_password'), new_password: newPw })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) return setModalFeedback(el.changePasswordFeedback, d.error || 'Password change failed.', true);
+      if (state.user) {
+        state.user.must_change_password = false;
+        localStorage.setItem('pos_user', JSON.stringify(state.user));
+      }
+      el.changePasswordModal.classList.add('hidden');
+      await loadAllData();
+      setStatus('Password updated successfully.');
     });
     el.closeModBtn.addEventListener('click', closeModifierModal); el.cancelModBtn.addEventListener('click', closeModifierModal);
     el.confirmModBtn.addEventListener('click', () => { if (state.activeProduct) { addConfiguredItemToCart(state.activeProduct, [...state.selectedModIds]); closeModifierModal(); } });
@@ -1194,9 +1387,15 @@
     el.loginForm.addEventListener('submit', async (e) => {
       e.preventDefault(); el.loginError.textContent = ''; const fd = new FormData(el.loginForm);
       const res = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: fd.get('username'), password: fd.get('password') }) });
-      const data = await res.json(); if (!res.ok) { el.loginError.textContent = data.error || 'Login failed.'; return; }
+      const data = await res.json().catch(() => ({})); if (!res.ok) { el.loginError.textContent = data.error || 'Login failed.'; return; }
       state.token = data.token; state.user = data.user; localStorage.setItem('pos_token', state.token); localStorage.setItem('pos_user', JSON.stringify(state.user));
-      renderSessionAndShift(); applyLoginGate(false); setStatus(`Signed in as ${state.user.full_name}.`);
+      el.loginForm.reset();
+      await loadAllData();
+      if (state.user.must_change_password) {
+        openChangePasswordModal(true);
+      } else {
+        setStatus(`Signed in as ${state.user.full_name}.`);
+      }
     });
     el.addProductForm.addEventListener('submit', async (e) => {
       e.preventDefault(); if (!state.token) return applyLoginGate(false); if (!hasPerm('catalogue')) return setStatus('Missing permission: catalogue.', true); const fd = new FormData(el.addProductForm);

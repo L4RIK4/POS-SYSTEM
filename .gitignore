@@ -7,6 +7,3 @@ pos.db-journal
 .env
 backups/
 public/media/
-
-backups/
-public/media/

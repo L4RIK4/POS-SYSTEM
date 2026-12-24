@@ -260,7 +260,7 @@ input:disabled, select:disabled, button:disabled {
 .status-badge.completed, .status-badge.ready, .status-badge.served { background: #e7f5ec; color: #1d6b3c; }
 .status-badge.queued { background: #f3ece7; color: #5a3a29; }
 .status-badge.preparing { background: #fff3e0; color: #9a5b13; }
-.status-badge.voided, .status-badge.refunded { background: #fde8e8; color: #9b1c1c; }
+.status-badge.voided, .status-badge.refunded, .status-badge.cancelled, .status-badge.returned { background: #fde8e8; color: #9b1c1c; }
 
 .shift-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin: 10px 0; }
 .shift-metrics > div { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 2px; }
@@ -312,6 +312,7 @@ input:disabled, select:disabled, button:disabled {
 .kds-card.status-preparing { border-top-color: #d9822b; }
 .kds-card.status-ready { border-top-color: var(--accent); }
 .kds-card.status-served { border-top-color: #9e938b; opacity: 0.85; }
+.kds-card.status-cancelled { border-top-color: var(--danger); opacity: 0.72; }
 
 .kds-ticket-num { font-size: 16px; color: var(--ink); }
 
@@ -466,6 +467,7 @@ input:disabled, select:disabled, button:disabled {
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
 }
 
+.modal-feedback { margin-bottom: 10px; }
 .modal-card.modal-wide { max-width: 820px; }
 .modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
 .modal-head h3 { margin: 0; }

@@ -38,7 +38,7 @@
   </main>
 
   <script>
-    const channel = 'BroadcastChannel' in window ? new BroadcastChannel('pos_customer_display') : null;
+    const channel = 'BroadcastChannel' in window ? new BroadcastChannel('pos_customer_channel') : null;
     const CURRENCY_SYMBOLS = { USD: '$', PHP: '₱', KHR: '៛' };
 
     function escapeHtml(value) {

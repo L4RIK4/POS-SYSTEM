@@ -34,9 +34,11 @@
 
   <script>
     const token = localStorage.getItem('pos_token') || '';
-    const user = JSON.parse(localStorage.getItem('pos_user') || 'null');
+    let user = null;
+    try { user = JSON.parse(localStorage.getItem('pos_user') || 'null'); } catch (_) { user = null; }
     const NEXT_STATUS = { QUEUED: 'PREPARING', PREPARING: 'READY', READY: 'SERVED' };
     let isLoading = false;
+    let pollTimer = null;
 
     const el = {
       stationSelect: document.getElementById('stationSelect'),
@@ -79,13 +81,18 @@
       return mins === 0 ? 'Just now' : `${mins}m ago`;
     }
 
-    function renderSummary(tickets) {
+    function formatOrderType(type) {
+      return String(type || '').toUpperCase() === 'DINE_IN' ? 'Dine-In' : 'Takeaway';
+    }
+
+    function renderSummary(tickets, showServed = false) {
       const counts = tickets.reduce((acc, t) => {
         acc[t.station] = (acc[t.station] || 0) + 1;
         return acc;
       }, {});
+      const label = showServed ? 'Tickets Shown' : 'Active Tickets';
       el.kdsSummary.innerHTML = [
-        `<span class="chip active">Active Tickets: ${tickets.length}</span>`,
+        `<span class="chip active">${label}: ${tickets.length}</span>`,
         `<span class="chip">Espresso: ${counts.ESPRESSO || 0}</span>`,
         `<span class="chip">Cold Bar: ${counts.COLD_BAR || 0}</span>`,
         `<span class="chip">Bakery: ${counts.BAKERY || 0}</span>`
@@ -119,24 +126,32 @@
         }
         el.kdsAuthPill.textContent = user ? `${user.full_name} (${user.role})` : 'Signed In';
         const station = el.stationSelect.value;
-        const url = station ? `/api/kds/tickets?station=${encodeURIComponent(station)}` : '/api/kds/tickets';
+        const showServed = el.includeServedCheckbox.checked;
+        const params = new URLSearchParams();
+        if (station) params.set('station', station);
+        if (showServed) params.set('include_served', '1');
+        const qs = params.toString();
+        const url = qs ? `/api/kds/tickets?${qs}` : '/api/kds/tickets';
         const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           setStatus(data.error || 'Failed to load tickets.', 'error');
+          if (res.status === 401 || res.status === 403) {
+            el.kdsAuthPill.textContent = res.status === 401 ? 'Session expired' : 'Access denied';
+            if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+          }
           return;
         }
 
-        const showServed = el.includeServedCheckbox.checked;
-        const tickets = (data.tickets || []).filter(t => showServed || t.status !== 'SERVED');
-        renderSummary(tickets);
+        const tickets = (data.tickets || []).filter(t => showServed || (t.status !== 'SERVED' && t.status !== 'CANCELLED'));
+        renderSummary(tickets, showServed);
 
         el.ticketGrid.innerHTML = tickets.length ? tickets.map(t => {
-          const nextStatus = NEXT_STATUS[t.status];
+          const nextStatus = t.status === 'CANCELLED' ? null : NEXT_STATUS[t.status];
           const statusClass = String(t.status || 'QUEUED').toLowerCase();
           const metaParts = [
             t.receipt_number,
-            t.order_type,
+            formatOrderType(t.order_type),
             t.table_label ? `Tab/Table ${t.table_label}` : ''
           ].filter(Boolean).join(' · ');
 
@@ -160,7 +175,7 @@
               </ul>
               <div class="kds-actions">
                 ${nextStatus ? `<button type="button" class="btn primary" data-id="${Number(t.id)}" data-next="${escapeHtml(nextStatus)}">Mark ${escapeHtml(nextStatus)}</button>` : ''}
-                ${t.status !== 'SERVED' ? `<button type="button" class="btn subtle" data-id="${Number(t.id)}" data-next="SERVED">Serve</button>` : ''}
+                ${t.status !== 'SERVED' && t.status !== 'CANCELLED' ? `<button type="button" class="btn subtle" data-id="${Number(t.id)}" data-next="SERVED">Serve</button>` : ''}
               </div>
             </article>
           `;
@@ -179,7 +194,7 @@
     el.refreshKdsBtn.addEventListener('click', loadTickets);
     el.printKdsBtn.addEventListener('click', () => window.print());
     loadTickets();
-    setInterval(loadTickets, 3000);
+    pollTimer = setInterval(loadTickets, 3000);
   </script>
 </body>
 </html>

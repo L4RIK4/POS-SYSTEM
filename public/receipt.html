@@ -59,7 +59,7 @@
     }
     .badge.completed { background: var(--ok-bg); color: var(--ok-ink); }
     .badge.pending { background: var(--warn-bg); color: var(--warn-ink); }
-    .badge.voided, .badge.refunded { background: var(--void-bg); color: var(--void-ink); }
+    .badge.voided, .badge.refunded, .badge.cancelled, .badge.returned { background: var(--void-bg); color: var(--void-ink); }
     .badge.reason { background: #f3ece7; color: var(--ink); border: 1px solid var(--line); }
     .void-box {
       background: var(--void-bg);
@@ -144,13 +144,23 @@
     function renderReceipt(data, currencies) {
       const { businessName, sale, payments = [], items = [] } = data;
       const code = String(sale.currency_code || 'USD').toUpperCase();
-      const currency = currencies.find(c => c.code === code) || {
-        code,
-        symbol: code === 'KHR' ? '៛' : code === 'PHP' ? '₱' : '$',
-        decimals: code === 'KHR' ? 0 : 2,
-        rate_per_usd_unit: 100,
-        cash_rounding_step: 1
-      };
+      const liveCur = currencies.find(c => c.code === code);
+      const hasSnapshot = Number.isFinite(Number(sale.fx_rate_per_usd_unit)) && Number(sale.fx_rate_per_usd_unit) > 0;
+      const currency = hasSnapshot
+        ? {
+            code,
+            symbol: sale.fx_symbol || liveCur?.symbol || (code === 'KHR' ? '៛' : code === 'PHP' ? '₱' : '$'),
+            decimals: Number.isFinite(Number(sale.fx_decimals)) ? Number(sale.fx_decimals) : (code === 'KHR' ? 0 : 2),
+            rate_per_usd_unit: Number(sale.fx_rate_per_usd_unit),
+            cash_rounding_step: Math.max(1, Number(sale.fx_cash_rounding_step || 1))
+          }
+        : (liveCur || {
+            code,
+            symbol: code === 'KHR' ? '៛' : code === 'PHP' ? '₱' : '$',
+            decimals: code === 'KHR' ? 0 : 2,
+            rate_per_usd_unit: code === 'KHR' ? 410000 : code === 'PHP' ? 5800 : 100,
+            cash_rounding_step: code === 'KHR' ? 100 : 1
+          });
 
       const statusCls = String(sale.status || 'COMPLETED').toLowerCase();
       const payCls = sale.payment_status === 'PAID' ? 'completed' : 'pending';
