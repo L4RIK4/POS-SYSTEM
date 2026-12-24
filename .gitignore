@@ -5,3 +5,8 @@ pos.db-shm
 pos.db-journal
 *.log
 .env
+backups/
+public/media/
+
+backups/
+public/media/
