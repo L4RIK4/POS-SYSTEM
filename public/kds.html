@@ -28,7 +28,7 @@
 
   <main class="kds-main">
     <div id="kdsSummary" class="kds-summary"></div>
-    <div id="kdsStatus" class="status-msg" role="status"></div>
+    <div id="kdsStatus" class="status-msg hidden" role="status"></div>
     <div id="ticketGrid" class="kds-grid"></div>
   </main>
 
@@ -36,6 +36,7 @@
     const token = localStorage.getItem('pos_token') || '';
     const user = JSON.parse(localStorage.getItem('pos_user') || 'null');
     const NEXT_STATUS = { QUEUED: 'PREPARING', PREPARING: 'READY', READY: 'SERVED' };
+    let isLoading = false;
 
     const el = {
       stationSelect: document.getElementById('stationSelect'),
@@ -48,10 +49,32 @@
       ticketGrid: document.getElementById('ticketGrid')
     };
 
+    function escapeHtml(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function setStatus(message, kind = '') {
+      if (!message) {
+        el.kdsStatus.textContent = '';
+        el.kdsStatus.className = 'status-msg hidden';
+        return;
+      }
+      el.kdsStatus.textContent = message;
+      el.kdsStatus.className = kind ? `status-msg ${kind}` : 'status-msg';
+    }
+
     function formatAge(createdAt) {
       if (!createdAt) return '';
-      const parsed = Date.parse(String(createdAt).replace(' ', 'T') + '+07:00');
-      if (Number.isNaN(parsed)) return createdAt;
+      const raw = String(createdAt).trim();
+      const normalized = /[zZ]|[+-]\d{2}:?\d{2}$/.test(raw)
+        ? raw
+        : `${raw.replace(' ', 'T')}+07:00`;
+      const parsed = Date.parse(normalized);
+      if (Number.isNaN(parsed)) return raw;
       const mins = Math.max(0, Math.floor((Date.now() - parsed) / 60000));
       return mins === 0 ? 'Just now' : `${mins}m ago`;
     }
@@ -75,70 +98,80 @@
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ status })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        el.kdsStatus.textContent = data.error || 'Could not update ticket.';
-        el.kdsStatus.className = 'status-msg error';
+        setStatus(data.error || 'Could not update ticket.', 'error');
         return;
       }
-      el.kdsStatus.textContent = `Ticket ${data.ticket.ticket_number} marked ${data.ticket.status}.`;
-      el.kdsStatus.className = 'status-msg ok';
+      setStatus(`Ticket ${data.ticket.ticket_number} marked ${data.ticket.status}.`, 'ok');
       await loadTickets();
     }
 
     async function loadTickets() {
-      if (!token) {
-        el.kdsAuthPill.textContent = 'Not signed in';
-        el.ticketGrid.innerHTML = '<div class="empty">Sign in on the main POS register first to load KDS tickets.</div>';
-        return;
+      if (isLoading) return;
+      isLoading = true;
+      try {
+        if (!token) {
+          el.kdsAuthPill.textContent = 'Not signed in';
+          renderSummary([]);
+          el.ticketGrid.innerHTML = '<div class="empty">Sign in on the main POS register first to load KDS tickets.</div>';
+          return;
+        }
+        el.kdsAuthPill.textContent = user ? `${user.full_name} (${user.role})` : 'Signed In';
+        const station = el.stationSelect.value;
+        const url = station ? `/api/kds/tickets?station=${encodeURIComponent(station)}` : '/api/kds/tickets';
+        const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setStatus(data.error || 'Failed to load tickets.', 'error');
+          return;
+        }
+
+        const showServed = el.includeServedCheckbox.checked;
+        const tickets = (data.tickets || []).filter(t => showServed || t.status !== 'SERVED');
+        renderSummary(tickets);
+
+        el.ticketGrid.innerHTML = tickets.length ? tickets.map(t => {
+          const nextStatus = NEXT_STATUS[t.status];
+          const statusClass = String(t.status || 'QUEUED').toLowerCase();
+          const metaParts = [
+            t.receipt_number,
+            t.order_type,
+            t.table_label ? `Tab/Table ${t.table_label}` : ''
+          ].filter(Boolean).join(' · ');
+
+          return `
+            <article class="kds-card status-${escapeHtml(statusClass)}">
+              <div class="card-top">
+                <strong class="kds-ticket-num">${escapeHtml(t.ticket_number)}</strong>
+                <span class="status-badge ${escapeHtml(statusClass)}">${escapeHtml(t.status)}</span>
+              </div>
+              <div class="kds-meta small muted">
+                <span>${escapeHtml(metaParts)}</span>
+                <span>${escapeHtml(formatAge(t.created_at))}</span>
+              </div>
+              <ul class="kds-items">
+                ${(t.items || []).map(i => `
+                  <li>
+                    <div><strong>${escapeHtml(i.quantity)} × ${escapeHtml(i.name)}</strong></div>
+                    ${i.modifiers?.length ? `<div class="mods">${escapeHtml(i.modifiers.join(' · '))}</div>` : ''}
+                  </li>
+                `).join('')}
+              </ul>
+              <div class="kds-actions">
+                ${nextStatus ? `<button type="button" class="btn primary" data-id="${Number(t.id)}" data-next="${escapeHtml(nextStatus)}">Mark ${escapeHtml(nextStatus)}</button>` : ''}
+                ${t.status !== 'SERVED' ? `<button type="button" class="btn subtle" data-id="${Number(t.id)}" data-next="SERVED">Serve</button>` : ''}
+              </div>
+            </article>
+          `;
+        }).join('') : '<div class="empty">No tickets in this station queue.</div>';
+
+        el.ticketGrid.querySelectorAll('[data-next]').forEach(btn => {
+          btn.addEventListener('click', () => setTicketStatus(Number(btn.dataset.id), btn.dataset.next));
+        });
+      } finally {
+        isLoading = false;
       }
-      el.kdsAuthPill.textContent = user ? `${user.full_name} (${user.role})` : 'Signed In';
-      const station = el.stationSelect.value;
-      const url = station ? `/api/kds/tickets?station=${encodeURIComponent(station)}` : '/api/kds/tickets';
-      const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
-      const data = await res.json();
-      if (!res.ok) {
-        el.kdsStatus.textContent = data.error || 'Failed to load tickets.';
-        el.kdsStatus.className = 'status-msg error';
-        return;
-      }
-
-      const showServed = el.includeServedCheckbox.checked;
-      const tickets = (data.tickets || []).filter(t => showServed || t.status !== 'SERVED');
-      renderSummary(tickets);
-
-      el.ticketGrid.innerHTML = tickets.length ? tickets.map(t => {
-        const nextStatus = NEXT_STATUS[t.status];
-        const statusClass = String(t.status || 'QUEUED').toLowerCase();
-        return `
-          <article class="kds-card status-${statusClass}">
-            <div class="card-top">
-              <strong>${t.ticket_number}</strong>
-              <span class="status-badge ${statusClass}">${t.status}</span>
-            </div>
-            <div class="row small muted">
-              <span>${t.receipt_number} · ${t.order_type}${t.table_label ? ` · ${t.table_label}` : ''}</span>
-              <span>${formatAge(t.created_at)}</span>
-            </div>
-            <ul class="kds-items">
-              ${(t.items || []).map(i => `
-                <li>
-                  <div><strong>${i.quantity} × ${i.name}</strong></div>
-                  ${i.modifiers?.length ? `<div class="mods">${i.modifiers.join(' · ')}</div>` : ''}
-                </li>
-              `).join('')}
-            </ul>
-            <div class="kds-actions">
-              ${nextStatus ? `<button type="button" class="btn primary" data-id="${t.id}" data-next="${nextStatus}">Mark ${nextStatus}</button>` : ''}
-              ${t.status !== 'SERVED' ? `<button type="button" class="btn subtle" data-id="${t.id}" data-next="SERVED">Serve</button>` : ''}
-            </div>
-          </article>
-        `;
-      }).join('') : '<div class="empty">No tickets in this station queue.</div>';
-
-      el.ticketGrid.querySelectorAll('[data-next]').forEach(btn => {
-        btn.addEventListener('click', () => setTicketStatus(Number(btn.dataset.id), btn.dataset.next));
-      });
     }
 
     el.stationSelect.addEventListener('change', loadTickets);
