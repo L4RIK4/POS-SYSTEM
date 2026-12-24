@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Pastel Coffee POS</title>
+  <link rel="icon" href="data:," />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -246,8 +247,22 @@
     </div>
   </div>
 
-  <!-- Login Modal -->
+  <!-- Login Modal with Video Background -->
   <div id="loginModal" class="modal login-gate">
+    <video
+      id="loginBgVideo"
+      class="login-bg-video"
+      autoplay
+      muted
+      loop
+      playsinline
+      preload="auto"
+      aria-hidden="true"
+    >
+      <source src="/media/coffee-video.mp4" type="video/mp4" />
+    </video>
+    <div class="login-bg-scrim" aria-hidden="true"></div>
+
     <div class="modal-card">
       <div class="modal-head">
         <div><h3>☕ Staff Sign In</h3><div class="muted small">Sign in to open the register, KDS, and BOM inventory.</div></div>
@@ -263,14 +278,47 @@
   </div>
 
   <script>
-    const channel = 'BroadcastChannel' in window ? new BroadcastChannel('pos_customer_display') : null;
+    const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('pos_customer_channel') : null;
+
     const state = {
-      token: localStorage.getItem('pos_token') || '', user: JSON.parse(localStorage.getItem('pos_user') || 'null'),
-      currencies: [], currencyCode: localStorage.getItem('pos_currency') || 'USD',
-      products: [], modifierGroups: [], upsells: [], openShift: null, voidReasonCodes: [], shopDate: '',
-      cart: [], orderType: 'TAKEAWAY', tableLabel: '', reusableCup: false, tipPct: 0, customTipCents: null,
-      activeHeldId: null, activeHeldLabel: '', activeProduct: null, selectedModIds: new Set(), tenders: []
+      token: localStorage.getItem('pos_token') || '',
+      user: JSON.parse(localStorage.getItem('pos_user') || 'null'),
+      currencies: [],
+      currencyCode: localStorage.getItem('pos_currency') || 'USD',
+      products: [],
+      modifierGroups: [],
+      upsells: [],
+      openShift: null,
+      voidReasonCodes: [],
+      shopDate: '',
+      cart: [],
+      orderType: 'TAKEAWAY',
+      tableLabel: '',
+      reusableCup: false,
+      tipPct: 0,
+      customTipCents: null,
+      activeHeldId: null,
+      activeHeldLabel: '',
+      activeProduct: null,
+      selectedModIds: new Set(),
+      tenders: []
     };
+
+    const loginBgVideo = document.getElementById('loginBgVideo');
+
+    function syncLoginVideo(isOpen) {
+      if (!loginBgVideo) return;
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (isOpen && !reduced) {
+        loginBgVideo.play().catch(() => {});
+      } else {
+        loginBgVideo.pause();
+      }
+    }
+
+    loginBgVideo?.addEventListener('error', () => {
+      console.warn('Login video failed to decode:', loginBgVideo.error?.code, loginBgVideo.currentSrc);
+    });
 
     const el = {
       lowStockPill: document.getElementById('lowStockPill'), shiftPill: document.getElementById('shiftPill'), sessionPill: document.getElementById('sessionPill'),
@@ -381,6 +429,7 @@
       el.loginModal.classList.toggle('login-gate', required);
       el.cancelLoginBtn.classList.toggle('hidden', required);
       if (open) el.loginError.textContent = '';
+      syncLoginVideo(open);
     }
 
     function renderSessionAndShift() {
